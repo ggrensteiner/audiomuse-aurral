@@ -1,9 +1,9 @@
 {
   "id": "navibeat-audiomuse-mixes",
   "name": "NaviBeat AudioMuse Mixes",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "api": 1,
-  "description": "Generates NaviBeat-compatible daily mixes from Aurral's listening history, filled with AudioMuse sonic similarity: Morning, Afternoon, Evening, Night and Rediscover playlists the NaviBeat apps recognize, shelf them, and can re-roll. Also supplies flows' plugin share: one track each from AudioMuse-similar artists.",
+  "description": "NaviBeat-compatible daily mixes from Aurral listening history, filled with AudioMuse sonic similarity. Song radio picks sonically similar tracks; flows' plugin share gets one track each from AudioMuse-similar artists. One AudioMuse config serves all three.",
   "uses": [
     "Your AudioMuse server",
     "Your Aurral account (login + API key)"
@@ -192,7 +192,7 @@
   "events": [],
   "downloadSource": null,
   "importList": null,
-  "radio": false,
+  "radio": true,
   "flowSource": true,
   "schedule": "15m",
   "apiAccess": true

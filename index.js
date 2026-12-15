@@ -46,7 +46,7 @@
 //   alone when selection comes up empty, deterministic ranking (no RNG),
 //   and no playlist write when nothing changed.
 
-import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
+import { readFile, writeFile, rename, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
 const STATE_FILE = "mixes.json";
@@ -68,6 +68,19 @@ const FLOW_BUDGET_MS = 9000; // flowSource's hard limit is 10 s — keep a margi
 const FLOW_CALL_TIMEOUT_MS = 2500; // per AudioMuse call inside flowSource
 const SIMILAR_PER_SEED = 5; // similar artists pulled per seed artist
 const SEARCH_N_PER_ARTIST = 4; // candidate tracks per similar artist
+// Radio capability (consolidated from the standalone audiomuse plugin v0.1.1):
+const RADIO_SWEEP_PAGE_SIZE = 100; // the admin API caps a queue page at 100
+const RADIO_SWEEP_MAX_PAGES = 1000; // 100k tracks per sweep run
+const RADIO_SWEEP_SKIP_MS = 5 * 60 * 1000; // re-sweep when the mapping is older
+const RADIO_SOFT_BUDGET_MS = 2300; // Aurral falls back to native radio at 2.5 s
+const RADIO_BACKGROUND_TIMEOUT_MS = 8000; // late answers cached for the next radio
+const RADIO_SIMILAR_TTL_MS = 6 * 3600000;
+const RADIO_SIMILAR_MAX_ENTRIES = 2000;
+const MAX_RADIO_TRACKS = 500; // Aurral's radio contract cap
+const RADIO_STATE_RELOAD_MS = 30000; // other processes rewrite the cache files
+const RADIO_MAPPING_FILE = "mapping.json";
+const RADIO_MAPPING_PARTIAL_FILE = "mapping.partial.json";
+const RADIO_SIMILAR_FILE = "similar-cache.json";
 const SUBSONIC_TIMEOUT_MS = 15000;
 const DESCRIPTION_MAX = 255; // Navidrome's declared comment limit; stay under it
 const ATTRIBUTION = "Made by NaviBeat AudioMuse Mixes · aurral";
@@ -1525,6 +1538,262 @@ async function generateDue(settings, api, state, username, { forceSlots = null, 
   }
 }
 
+// ------------------------------------------------- radio capability (v0.8.0)
+//
+// Consolidated from the standalone "audiomuse" plugin (Sonic Radio v0.1.1):
+// song radio powered by AudioMuse sonic analysis. It shares the mixes'
+// settings (audioMuseUrl / apiToken / serverName) and the amCall client, and
+// keeps its own state files (mapping.json, mapping.partial.json,
+// similar-cache.json) so neither capability disturbs the other's cache.
+//
+// Flow: a scheduled sweep pages /library/tracks/queue into mapping.json
+// (id -> {mbid,title,artist,album}); on radio, the seed's recording MBID
+// becomes Aurral's Subsonic song id ("song:recording:<mbid>") — exactly the
+// item id AudioMuse stored — and /api/similar_tracks rows are parsed back to
+// numeric Library ids. Tracks without an MBID match by unique
+// title/artist/album and are skipped when ambiguous. Budget: Aurral gives
+// radio 2.5 s soft (native fallback after) and counts >10 s as broken; the
+// path runs against a 2.3 s deadline, and late answers are cached in the
+// background so repeat radio on the same seed is instant. Null = "Aurral,
+// play your own radio" — the designed answer when the plugin cannot.
+
+let radioState = null;
+let radioStateAt = 0;
+
+function metaKey(title, artist, album) {
+  return `${normalizeKey(title)}\u0000${normalizeKey(artist)}\u0000${normalizeKey(album)}`;
+}
+
+async function readJson(file, fallback) {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJsonAtomic(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(value));
+  await rename(tmp, file);
+}
+
+// { cache: {builtAt, tracks}, maps: {byId, byMbid, byMeta}, similar: {} }
+function buildRadioMaps(cache) {
+  const byId = new Map();
+  const byMbid = new Map();
+  const byMeta = new Map();
+  for (const [id, rec] of Object.entries(cache.tracks || {})) {
+    byId.set(String(id), rec);
+    if (rec.mbid) {
+      const key = normalizeKey(rec.mbid);
+      if (!byMbid.has(key)) byMbid.set(key, String(id));
+    }
+    const key = metaKey(rec.title, rec.artist, rec.album);
+    if (!byMeta.has(key)) byMeta.set(key, []);
+    byMeta.get(key).push(String(id));
+  }
+  return { byId, byMbid, byMeta };
+}
+
+async function loadRadioState(dataFolder) {
+  await mkdir(dataFolder, { recursive: true });
+  let mapping = await readJson(path.join(dataFolder, RADIO_MAPPING_FILE), null);
+  let partial = false;
+  if (!mapping || !mapping.tracks) {
+    mapping = await readJson(path.join(dataFolder, RADIO_MAPPING_PARTIAL_FILE), null);
+    partial = Boolean(mapping && mapping.tracks);
+  }
+  if (!mapping || !mapping.tracks) mapping = { builtAt: 0, tracks: {} };
+  const similar = (await readJson(path.join(dataFolder, RADIO_SIMILAR_FILE), {})) || {};
+  const maps = buildRadioMaps(mapping);
+  return { cache: mapping, maps, similar, dataFolder, partial };
+}
+
+async function getRadioState(dataFolder, { force = false } = {}) {
+  const now = Date.now();
+  if (!force && radioState && radioState.dataFolder === dataFolder && now - radioStateAt < RADIO_STATE_RELOAD_MS) {
+    return radioState;
+  }
+  radioState = await loadRadioState(dataFolder);
+  radioStateAt = now;
+  return radioState;
+}
+
+async function radioSweepLibrary(target, api) {
+  const tracks = {};
+  let offset = 0;
+  let pages = 0;
+  let total = 0;
+  while (pages < RADIO_SWEEP_MAX_PAGES) {
+    const response = await fetch(`${api.url}/library/tracks/queue`, {
+      method: "POST",
+      headers: { "X-Api-Key": api.key, "Content-Type": "application/json" },
+      body: JSON.stringify({ limit: RADIO_SWEEP_PAGE_SIZE, offset }),
+    });
+    if (!response.ok) {
+      throw new Error(`Aurral API answered ${response.status} on /library/tracks/queue`);
+    }
+    const body = await response.json();
+    const rows = Array.isArray(body.tracks) ? body.tracks : [];
+    for (const row of rows) {
+      const id = row.libraryTrackId ?? Number(row.id);
+      if (!Number.isInteger(id) || id <= 0) continue;
+      tracks[String(id)] = {
+        mbid: normalizeText(row.trackMbid) || null,
+        title: normalizeText(row.title),
+        artist: normalizeText(row.artist),
+        album: normalizeText(row.album),
+      };
+      total += 1;
+    }
+    pages += 1;
+    if (!body.hasMore || rows.length === 0) break;
+    offset += RADIO_SWEEP_PAGE_SIZE;
+    if (pages % 100 === 0) {
+      // Partial writes go to a side file so an interrupted sweep never
+      // replaces a good complete cache.
+      await writeJsonAtomic(
+        path.join(target.dataFolder, RADIO_MAPPING_PARTIAL_FILE),
+        { builtAt: Date.now(), tracks },
+      );
+      log(`radio sweep progress: ${total} tracks`);
+    }
+  }
+  if (total === 0 && Object.keys(target.cache.tracks || {}).length > 0) {
+    throw new Error("Sweep returned no tracks; keeping the previous mapping cache");
+  }
+  const cache = { builtAt: Date.now(), tracks };
+  await writeJsonAtomic(path.join(target.dataFolder, RADIO_MAPPING_FILE), cache);
+  try {
+    await unlink(path.join(target.dataFolder, RADIO_MAPPING_PARTIAL_FILE));
+  } catch {
+    /* partial file may not exist; fine */
+  }
+  // Refresh in-memory state so a radio call right after the sweep is fast.
+  target.cache = cache;
+  target.maps = buildRadioMaps(cache);
+  target.partial = false;
+  radioStateAt = Date.now();
+  log(`radio sweep done: ${total} tracks in ${pages} pages`);
+  return total;
+}
+
+function cacheRadioSimilar(target, seedId, rows) {
+  target.similar[seedId] = { at: Date.now(), rows };
+  const keys = Object.keys(target.similar);
+  if (keys.length > RADIO_SIMILAR_MAX_ENTRIES) {
+    keys.sort((a, b) => (target.similar[a].at || 0) - (target.similar[b].at || 0));
+    for (const key of keys.slice(0, keys.length - RADIO_SIMILAR_MAX_ENTRIES + 500)) {
+      delete target.similar[key];
+    }
+  }
+  writeJsonAtomic(path.join(target.dataFolder, RADIO_SIMILAR_FILE), target.similar).catch(() => {});
+}
+
+// Best-effort late answer: the radio call already missed Aurral's budget,
+// but caching the result makes the NEXT radio on this seed instant.
+function backgroundRadioSimilar(settings, rec, seedId, n, target) {
+  if (!rec.mbid && !(rec.title && rec.artist)) return;
+  const params = rec.mbid
+    ? { n, item_id: `song:recording:${normalizeText(rec.mbid)}` }
+    : { n, title: rec.title, artist: rec.artist };
+  amCall(settings, "/api/similar_tracks", params, {
+    timeoutMs: RADIO_BACKGROUND_TIMEOUT_MS,
+  })
+    .then((result) => {
+      if (result.status === 200 && Array.isArray(result.data) && result.data.length > 0) {
+        cacheRadioSimilar(target, seedId, result.data);
+        log(`radio: cached late similar_tracks answer for seed ${seedId} (${result.data.length} rows)`);
+      }
+    })
+    .catch(() => {});
+}
+
+async function fetchRadioSimilarRows(settings, rec, seedId, want, deadline, target) {
+  const n = Math.min(MAX_RADIO_TRACKS, want * 3 + 25);
+  const attempts = [];
+  if (rec.mbid) attempts.push({ item_id: `song:recording:${normalizeText(rec.mbid)}`, n });
+  if (rec.title && rec.artist) attempts.push({ title: rec.title, artist: rec.artist, n });
+  if (attempts.length === 0) return null;
+
+  let rows = null;
+  let timedOut = false;
+  for (const params of attempts) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 250) {
+      timedOut = true;
+      break;
+    }
+    const result = await amCall(settings, "/api/similar_tracks", params, {
+      timeoutMs: remaining,
+    });
+    if (result.status === 0) {
+      timedOut = true;
+      break;
+    }
+    if (result.status === 200 && Array.isArray(result.data) && result.data.length > 0) {
+      rows = result.data;
+      break;
+    }
+    if (result.status !== 200) {
+      log(`radio: similar_tracks(${Object.keys(params).filter((k) => k !== "n").join("+")}) answered ${result.status}`);
+    }
+    // 200-with-empty or error: try the next attempt (e.g. unknown item_id).
+  }
+
+  if (rows) {
+    cacheRadioSimilar(target, seedId, rows);
+    return rows;
+  }
+  if (timedOut) backgroundRadioSimilar(settings, rec, seedId, n, target);
+  return null;
+}
+
+function mapRadioRowsToTrackIds(rows, seedId, rec, want, maps) {
+  const ids = [];
+  const seen = new Set([String(seedId)]);
+  const seedMbid = rec.mbid ? normalizeKey(rec.mbid) : null;
+  for (const row of rows) {
+    if (ids.length >= want) break;
+    const songId = normalizeText(row && row.item_id);
+    if (!songId) continue;
+    let numericId = null;
+    const mbid = recordingMbidFromSongId(songId);
+    if (mbid) {
+      if (mbid === seedMbid) continue; // the seed's own recording
+      numericId = maps.byMbid.get(mbid) || null;
+    }
+    if (!numericId) {
+      const candidates = maps.byMeta.get(metaKey(row.title, row.author, row.album));
+      if (candidates && candidates.length === 1) numericId = candidates[0];
+    }
+    if (!numericId) continue;
+    if (seen.has(numericId)) continue;
+    const numeric = Number(numericId);
+    if (!Number.isInteger(numeric) || numeric <= 0) continue;
+    seen.add(numericId);
+    ids.push(numeric);
+  }
+  return ids;
+}
+
+// The tick's radio half: verify AudioMuse, keep the mapping cache fresh.
+// Throws are caught by scheduled() and logged — generation is the tick's
+// primary job, and radio degrades to native picks on a stale cache.
+async function radioMaintenance(settings, api, dataFolder) {
+  const health = await amCall(settings, "/api/health", {}, { timeoutMs: 5000 });
+  if (health.status !== 200) {
+    throw new Error(`AudioMuse health check answered ${health.status || health.error}`);
+  }
+  const servers = await amCall(settings, "/api/servers", {}, { timeoutMs: 5000 });
+  if (servers.status === 401 || servers.status === 403) throw new Error("AudioMuse rejected the API token.");
+  const target = await getRadioState(dataFolder, { force: true });
+  const age = Date.now() - (target.cache.builtAt || 0);
+  if (!target.partial && age < RADIO_SWEEP_SKIP_MS) return;
+  await radioSweepLibrary(target, api);
+}
+
 // ----------------------------------------------------------------- exports
 
 export default {
@@ -1623,12 +1892,53 @@ export default {
     }
   },
 
+  // radio — Aurral's song-radio hook (plugin-api.md "Radio"): starting radio
+  // from one Library song, Aurral asks radio-capable plugins to pick the
+  // queue. {user, seed: {trackId}, count} in; {trackIds} (<=500, play order)
+  // or null out. 2.5 s soft budget, 10 s hard — the 2.3 s deadline and the
+  // late-answer cache live in fetchRadioSimilarRows. Null = native radio.
+  async radio(input) {
+    const { settings, seed, count, dataFolder } = input;
+    const seedId = String((seed && seed.trackId) ?? "");
+    if (!seedId) return null;
+    const want = Math.max(1, Math.min(MAX_RADIO_TRACKS, Math.trunc(Number(count)) || 25));
+
+    const target = await getRadioState(dataFolder);
+    const rec = target.maps.byId.get(seedId);
+    if (!rec) {
+      log(`radio: track ${seedId} is not in the mapping cache yet; leaving radio to Aurral`);
+      return null;
+    }
+
+    let rows = null;
+    const cached = target.similar[seedId];
+    if (cached && Array.isArray(cached.rows) && Date.now() - (cached.at || 0) < RADIO_SIMILAR_TTL_MS) {
+      rows = cached.rows;
+    }
+    if (!rows) {
+      rows = await fetchRadioSimilarRows(settings, rec, seedId, want, Date.now() + RADIO_SOFT_BUDGET_MS, target);
+    }
+    if (!rows || rows.length === 0) return null;
+
+    const ids = mapRadioRowsToTrackIds(rows, seedId, rec, want, target.maps);
+    if (ids.length === 0) {
+      log(`radio: got ${rows.length} similar rows for seed ${seedId} but none mapped to Library ids`);
+      return null;
+    }
+    return { trackIds: ids };
+  },
+
   async test(input) {
     const { settings, api, dataFolder } = input;
     const base = normalizeText(settings.audioMuseUrl).replace(/\/+$/, "");
     if (!base) throw new Error("AudioMuse URL is not set.");
 
     const health = await amCall(settings, "/api/health", {}, { timeoutMs: 8000 });
+    if (health.status === 401 || health.status === 403) {
+      throw new Error(
+        "AudioMuse rejected the API token. Set one under Administration > Setup Wizard > Authentication (API_TOKEN), restart AudioMuse, then paste it here.",
+      );
+    }
     if (health.status !== 200) {
       throw new Error(`AudioMuse at ${base} did not answer /api/health (${health.status || health.error}).`);
     }
@@ -1687,6 +1997,45 @@ export default {
     } else if (state.libraryFilter) {
       filterLine = ` Library filter: OFF${state.libraryFilter.error ? ` (${truncateText(state.libraryFilter.error, 50)})` : ""}${state.libraryFilter.at ? ` (${agoText(Date.now() - state.libraryFilter.at)} ago)` : ""}.`;
     }
+    // Radio diagnostics (consolidated capability): mapping-cache size plus a
+    // live dry run on one cached track, folded into the same 500-char budget.
+    const radioSt = await loadRadioState(dataFolder);
+    const radioTotal = Object.keys(radioSt.cache.tracks || {}).length;
+    const radioLine = radioTotal
+      ? ` Radio mapping: ${radioTotal} tracks${radioSt.cache.builtAt ? ` (${agoText(Date.now() - radioSt.cache.builtAt)} ago)` : ""}.`
+      : " Radio mapping: empty — the first sweep lands within 15 minutes of enabling.";
+    let dryLine = "";
+    const radioSample = radioTotal
+      ? Object.entries(radioSt.cache.tracks).find(([, rec]) => rec.mbid && rec.title && rec.artist)
+      : null;
+    if (radioSample) {
+      const [radioSampleId, radioRec] = radioSample;
+      const dry = await amCall(
+        settings,
+        "/api/similar_tracks",
+        { n: 5, item_id: `song:recording:${normalizeText(radioRec.mbid)}` },
+        { timeoutMs: 8000 },
+      );
+      if (dry.status === 200 && Array.isArray(dry.data)) {
+        let mapped = 0;
+        for (const row of dry.data) {
+          const mbid = recordingMbidFromSongId(normalizeText(row && row.item_id));
+          if (mbid && radioSt.maps.byMbid.has(mbid)) mapped += 1;
+        }
+        dryLine = ` Radio dry run (track ${radioSampleId}): ${dry.data.length} similar, ${mapped} mapped.`;
+        if (dry.data.length > 0 && mapped === 0) {
+          dryLine += " Nothing mapped — check the server name and that AudioMuse finished analyzing.";
+        }
+        if (dry.data.length === 0) {
+          dryLine += " Index empty — radio stays native until an analysis run completes.";
+        }
+      } else {
+        dryLine = ` Radio dry run: AudioMuse answered ${dry.status || dry.error}; title/artist fallback will be used.`;
+      }
+    } else if (radioTotal) {
+      dryLine = " No cached track has a recording MBID yet; radio leans on title/artist matching.";
+    }
+
     const parts = [
       [1, notYet.length
         ? ` Slots: ${generatedCount}/${slotKeys.length} generated; not yet: ${notYetText}.`
@@ -1694,6 +2043,8 @@ export default {
       [1, state.lastError ? ` Last slot error${state.lastError.at ? ` (${agoText(Date.now() - state.lastError.at)} ago)` : ""}: ${state.lastError.slot}: ${truncateText(state.lastError.message, 80)}.` : ""],
       [1, filterLine],
       [2, state.control && state.control.playlistId ? " Control playlist exists (NaviBeat re-roll works)." : ""],
+      [2, radioLine],
+      [3, dryLine],
       [3, state.history ? ` Last history read: ${state.history.events} plays, ${state.history.skippedNoMbid} skipped without MBID.` : ""],
     ];
     let out = message;
@@ -1734,6 +2085,14 @@ export default {
       await generateDue(settings, api, state, username, { dataFolder });
     } catch (error) {
       log(`generation pass failed: ${String((error && error.message) || error)}`);
+    }
+    // Radio maintenance (consolidated capability): keep the mapping cache
+    // fresh so radio calls hit warm maps. Never thrown — a stale cache only
+    // means radio leans on Aurral's native picks for one tick.
+    try {
+      await radioMaintenance(settings, api, dataFolder);
+    } catch (error) {
+      log(`radio maintenance failed: ${String((error && error.message) || error)}`);
     }
     await saveState(dataFolder, state);
   },

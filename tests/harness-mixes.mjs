@@ -34,6 +34,53 @@ let sweepOmit = ""; // run 10: omit this MBID from the library sweep
 let sweepFail = false; // run 11: make the library sweep endpoint fail
 let ghostMode = false; // run 12: history includes an unresolvable-MBID track
 let flowSimFail = false; // run 16: make /api/similar_artists fail
+let radioMode = false; // run 17: the radio fixture world (consolidated capability)
+
+// Run 17 fixture — the standalone radio plugin's world, ported as-is:
+// 200 MBID-matched tracks, 30 without MBID, 10 ambiguous duplicates,
+// 10 extra. IDs, MBIDs and row shapes are all derived from these tables.
+const rmbid = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+const radioFixture = [];
+for (let i = 1; i <= 200; i++) {
+  radioFixture.push({ id: i, mbid: rmbid(i), title: `Track ${i}`, artist: `Artist ${i % 10}`, album: `Album ${(i % 7) + 1}` });
+}
+for (let i = 201; i <= 230; i++) {
+  radioFixture.push({ id: i, mbid: null, title: `NoMbid ${i}`, artist: `Indie Band ${i}`, album: `Solo Album ${i}` });
+}
+for (let p = 0; p < 5; p++) {
+  for (let k = 0; k < 2; k++) {
+    radioFixture.push({ id: 231 + p * 2 + k, mbid: null, title: `Dup ${String.fromCharCode(65 + p)}`, artist: "Dup Artist", album: "Dup Album" });
+  }
+}
+for (let i = 241; i <= 250; i++) {
+  radioFixture.push({ id: i, mbid: rmbid(i), title: `Extra ${i}`, artist: `Extra Artist ${i}`, album: `Extra Album ${i}` });
+}
+const radioById = new Map(radioFixture.map((t) => [t.id, t]));
+const radioQueueTrack = (t) => ({
+  id: String(t.id),
+  libraryTrackId: t.id,
+  title: t.title,
+  artist: t.artist,
+  album: t.album,
+  trackMbid: t.mbid,
+  durationMs: 200000,
+});
+// Rows AudioMuse "returns": mappable MBIDs, an album-song variant, one
+// unparseable-but-unique meta match (201), the seed itself, an ambiguous
+// duplicate pair (231/232), and 20 plain filler rows.
+const radioMixedRows = [
+  { item_id: `song:recording:${rmbid(2)}`, title: "Track 2", author: "Artist 2", album: "Album 3" },
+  { item_id: `album-song:77:recording:${rmbid(3)}`, title: "Track 3", author: "Artist 3", album: "Album 4" },
+  { item_id: "song:name:track%3Agarbage-key", title: "NoMbid 201", author: "Indie Band 201", album: "Solo Album 201" },
+  { item_id: `song:recording:${rmbid(1)}`, title: "Track 1", author: "Artist 1", album: "Album 2" },
+  { item_id: `song:recording:${rmbid(231)}`, title: "Dup A", author: "Dup Artist", album: "Dup Album" },
+  ...Array.from({ length: 20 }, (_, k) => ({
+    item_id: `song:recording:${rmbid(10 + k)}`,
+    title: `Track ${10 + k}`,
+    author: `Artist ${(10 + k) % 10}`,
+    album: `Album ${((10 + k) % 7) + 1}`,
+  })),
+];
 // run 13+: star data for the queue's favorite filter. 13 tracks: passes
 // MinMixSize even after the artist cap (Morning Band 4 -> 3).
 const LOVED = new Set(["fl-1", "fl-2", "fl-3", "fl-4", "fl-5", "fl-6", "fl-7", "fl-8", "m-1", "m-2", "m-3", "m-4", "m-5"]);
@@ -175,6 +222,18 @@ const json = (status, body) => {
   };
 };
 const subOk = (payload) => json(200, { "subsonic-response": { status: "ok", ...payload } });
+
+// Run 17: abort-aware delay for the slow-similar_tracks stub.
+const delayAbort = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(t);
+      const e = new Error("This operation was aborted");
+      e.name = "AbortError";
+      reject(e);
+    });
+  });
 const subErr = (code, message) => json(200, { "subsonic-response": { status: "failed", error: { code, message } } });
 
 function subsonicHandler(u, init) {
@@ -239,13 +298,39 @@ function subsonicHandler(u, init) {
 
 // ------------------------------------------------------------ audiomuse stub
 
-function amHandler(u, init) {
+async function amHandler(u, init) {
   calls.push({ method: `am:${u.pathname}`, url: u.toString() });
   const auth = (init && init.headers && init.headers.Authorization) || "";
   if (auth !== `Bearer ${TOKEN}`) return json(401, { error: "invalid token" });
   if (u.pathname === "/api/health") return json(200, { status: "ok" });
   if (u.pathname === "/api/servers") return json(200, { servers: [{ name: "aurral", trackCount: 19339 }] });
   if (u.pathname === "/api/similar_tracks") {
+    if (radioMode) {
+      // Run 17: ported from the standalone radio plugin's harness — mixed
+      // rows, a 404 seed, title/artist fallbacks, and a slow seed that
+      // outlives the 2.3 s radio budget. MBIDs derive from radioFixture.
+      const itemId = u.searchParams.get("item_id") || "";
+      const title = u.searchParams.get("title");
+      const artist = u.searchParams.get("artist");
+      if (itemId.includes(rmbid(241))) {
+        await delayAbort(3000, init.signal); // slower than the radio budget
+        return json(200, radioMixedRows);
+      }
+      if (itemId === `song:recording:${rmbid(1)}`) return json(200, radioMixedRows);
+      if (itemId === `song:recording:${rmbid(150)}`) {
+        return json(404, { error: "Target track not found in index or no similar tracks found." });
+      }
+      if (title === "Track 150" && artist === "Artist 0") {
+        return json(200, [{ item_id: `song:recording:${rmbid(60)}`, title: "Track 60", author: "Artist 0", album: "Album 5" }]);
+      }
+      if (title === "NoMbid 205" && artist === "Indie Band 205") {
+        return json(200, [
+          { item_id: `song:recording:${rmbid(50)}`, title: "Track 50", author: "Artist 0", album: "Album 2" },
+          { item_id: `song:recording:${rmbid(51)}`, title: "Track 51", author: "Artist 1", album: "Album 3" },
+        ]);
+      }
+      return json(404, { error: "Target track not found in index or no similar tracks found." });
+    }
     const itemId = u.searchParams.get("item_id") || "";
     const match = /^song:recording:(.+)$/.exec(itemId);
     const mbid = match ? match[1] : "";
@@ -346,6 +431,16 @@ function adminHandler(u, init) {
     const qbad = (v) => typeof v !== "number" || !Number.isInteger(v);
     if (qbad(qbody.limit) || qbody.limit < 1 || qbody.limit > 100) return json(400, { error: "Invalid limit" });
     if (qbad(qbody.offset) || qbody.offset < 0) return json(400, { error: "Invalid offset" });
+    if (radioMode) {
+      // Run 17: the radio fixture world, paged like production.
+      const roffset = Number(qbody.offset) || 0;
+      const rlimit = Number(qbody.limit) || 100;
+      const page = radioFixture.slice(roffset, roffset + rlimit);
+      return json(200, {
+        tracks: page.map(radioQueueTrack),
+        hasMore: roffset + rlimit < radioFixture.length,
+      });
+    }
     const all = sweepBase.filter((m) => m !== sweepOmit);
     // Extended-family filters (run 13+): favorite = starred, sort=released
     // reverses (a stand-in for release-date order), genre filters by the
@@ -365,6 +460,7 @@ function adminHandler(u, init) {
   // user with no history, so it is rejected here exactly like a wrong user.
   if (key !== USERKEY) return json(401, { error: "bad key" });
   if (u.pathname === "/api/play-events") {
+    if (radioMode) return json(200, { events: [] }); // run 17: keep generation out of the radio checks
     const limit = Math.min(100, Math.max(1, Number(u.searchParams.get("limit")) || 50));
     const offset = Math.max(0, Number(u.searchParams.get("offset")) || 0);
     const base = fewEvents ? events.slice(0, 20) : events;
@@ -855,6 +951,91 @@ try {
   });
   check("run16: old-format cache re-swept — ids recovered",
     !!ans16d && ans16d.trackIds[0] === idOf("m-5"), JSON.stringify(ans16d));
+
+  console.log("\n== run 17: radio (song radio, consolidated capability) ==");
+  radioMode = true;
+  sweepFail = false; sweepOmit = ""; flowSimFail = false; ghostMode = false; fewEvents = false;
+  const dataFolder17 = path.join(tmpRoot, "data17");
+  const base17 = {
+    settings, api, dataFolder: dataFolder17, libraryFolder: "/data",
+    user: { id: 7, username: OWNER, role: "admin" },
+  };
+
+  // 1. The scheduled tick's radio half sweeps the mapping cache.
+  await plugin.scheduled(base17);
+  const mapping17 = JSON.parse(await readFile(path.join(dataFolder17, "mapping.json"), "utf8"));
+  check("run17: sweep caches all 250 radio tracks", Object.keys(mapping17.tracks).length === 250, `${Object.keys(mapping17.tracks).length}`);
+  check("run17: sweep stored mbids", mapping17.tracks["1"].mbid === rmbid(1));
+  check("run17: sweep stored null mbid", mapping17.tracks["205"].mbid === null);
+  const queueAfter17 = countAdmin("/api/library/tracks/queue");
+
+  // 1b. A second tick within the 5-minute window skips the re-sweep.
+  await plugin.scheduled(base17);
+  check("run17: radio age-guard skips re-sweep", countAdmin("/api/library/tracks/queue") === queueAfter17);
+
+  // 2. Radio with an MBID seed: mapping, variants, exclusions.
+  const radio1 = await plugin.radio({ ...base17, seed: { trackId: 1 }, count: 25 });
+  const ids1 = (radio1 && radio1.trackIds) || [];
+  check("run17: radio returns trackIds", !!radio1 && Array.isArray(radio1.trackIds), JSON.stringify(radio1));
+  check("run17: maps mbid result (id 2)", ids1.includes(2));
+  check("run17: maps album-song variant (id 3)", ids1.includes(3));
+  check("run17: maps unparseable id via unique meta (id 201)", ids1.includes(201));
+  check("run17: excludes the seed itself", !ids1.includes(1));
+  check("run17: skips ambiguous meta (231/232 absent)", !ids1.includes(231) && !ids1.includes(232));
+  check("run17: respects want cap", ids1.length <= 25);
+  check("run17: ids are positive fixture ids", ids1.every((x) => Number.isInteger(x) && x > 0 && radioById.has(x)));
+
+  // 2b. Repeat radio on the same seed is served from the similar-cache.
+  const amBefore17 = countCalls("am:/api/similar_tracks");
+  const radio1b = await plugin.radio({ ...base17, seed: { trackId: 1 }, count: 25 });
+  check("run17: repeat radio uses cached rows", countCalls("am:/api/similar_tracks") === amBefore17);
+  check("run17: repeat radio same result", JSON.stringify((radio1b && radio1b.trackIds) || []) === JSON.stringify(ids1));
+
+  // 3. Radio without an MBID: the title/artist fallback.
+  const radio205 = await plugin.radio({ ...base17, seed: { trackId: 205 }, count: 10 });
+  const ids205 = (radio205 && radio205.trackIds) || [];
+  check("run17: no-mbid seed maps via title/artist", ids205.includes(50) && ids205.includes(51), JSON.stringify(ids205));
+  const lastTa17 = [...calls].reverse().find(
+    (c) => c.method === "am:/api/similar_tracks" && new URL(c.url).searchParams.get("title") === "NoMbid 205",
+  );
+  check("run17: title/artist query actually sent", Boolean(lastTa17));
+
+  // 4. Unknown seed -> null, no AudioMuse call.
+  const callsBefore17 = calls.length;
+  const radioUnknown = await plugin.radio({ ...base17, seed: { trackId: 99999 }, count: 25 });
+  check("run17: unknown seed returns null", radioUnknown === null);
+  check("run17: unknown seed makes no calls", calls.length === callsBefore17);
+
+  // 5. item_id 404 -> title/artist fallback.
+  const radio150 = await plugin.radio({ ...base17, seed: { trackId: 150 }, count: 10 });
+  check("run17: 404 item_id falls back to title/artist", ((radio150 && radio150.trackIds) || []).includes(60), JSON.stringify(radio150));
+
+  // 6. Slow AudioMuse: radio returns null fast; the background call caches.
+  const t17 = Date.now();
+  const radio241 = await plugin.radio({ ...base17, seed: { trackId: 241 }, count: 25 });
+  const elapsed17 = Date.now() - t17;
+  check("run17: slow AudioMuse -> null within budget", radio241 === null && elapsed17 < 2450, `${elapsed17} ms`);
+  await new Promise((r) => setTimeout(r, 4200)); // background starts ~2.3 s in, stub delays 3 s
+  const similarCache17 = JSON.parse(await readFile(path.join(dataFolder17, "similar-cache.json"), "utf8"));
+  check("run17: background call cached late answer for seed 241",
+    Array.isArray(similarCache17["241"] && similarCache17["241"].rows) && similarCache17["241"].rows.length > 0);
+
+  // 7. test() reports the full chain, mixes AND radio.
+  const testOut17 = await plugin.test(base17);
+  const msg17 = (testOut17 && testOut17.message) || "";
+  check("run17: test: reachable + servers", msg17.includes("AudioMuse reachable") && msg17.includes("aurral"), msg17.slice(0, 120));
+  check("run17: test: mapping cache count reported", msg17.includes("Radio mapping: 250"));
+  check("run17: test: radio dry run reported", msg17.includes("Radio dry run"));
+  check("run17: test: message within the 500-char cap", msg17.length <= 500, `${msg17.length}`);
+
+  // 8. Bad token surfaces clearly in test().
+  try {
+    await plugin.test({ ...base17, settings: { ...settings, apiToken: "***" } });
+    check("run17: bad token throws with guidance", false);
+  } catch (e) {
+    check("run17: bad token throws with guidance", /rejected the API token/i.test(String(e && e.message)), String(e && e.message).slice(0, 80));
+  }
+  radioMode = false;
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exitCode = failed ? 1 : 0;

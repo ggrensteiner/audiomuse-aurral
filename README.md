@@ -7,9 +7,11 @@ Navidrome anywhere in the loop. AudioMuse analyzes Aurral directly through its
 Subsonic/OpenSubsonic API (the "navidrome" server type in AudioMuse is a
 generic OpenSubsonic client since AudioMuse-AI v3.2.0).
 
-**Companion plugin:** [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
-— the same AudioMuse brain, powering Aurral's per-song radio. Separate repos,
-separate plugins; both talk to the same AudioMuse server and share no code.
+**Three capabilities, one plugin (v0.8.0):** the scheduled NaviBeat mixes
+below, song radio powered by the same AudioMuse brain, and flow plugin
+shares. One settings form — AudioMuse URL + API token — serves all three.
+The former standalone [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
+plugin is superseded; see "Song radio" below for the migration note.
 
 This is a GPL-3.0-or-later derivative of
 [navibeat-mixes](https://github.com/nenadjokic/navibeat-mixes) by Nenad Jokic:
@@ -178,6 +180,38 @@ resolvability filter uses (`library-mbids.json`, now also carrying
 Requires an Aurral build with the flow-source capability (upstream PR
 lklynet/aurral#2948, branch `feat/plugin-flow-sources`). On stock main the
 manifest flag is inert and the plugin behaves exactly as before.
+
+## Song radio (v0.8.0)
+
+Starting radio from a Library song can be answered by this plugin instead of
+Aurral's native picks: the seed's recording MBID becomes AudioMuse's item id,
+`/api/similar_tracks` returns sonically similar tracks, and each result is
+mapped back to a numeric Library id — MBID first; tracks without an MBID
+match by unique title/artist/album and are skipped when ambiguous.
+
+Budget and fallbacks, all by contract: Aurral gives a radio plugin a 2.5 s
+soft budget (native radio plays after) and counts >10 s as broken, so the
+path runs against a 2.3 s deadline. Answers that arrive late are cached in
+the background, making repeat radio on the same seed instant (6 h similar-
+cache, max 2000 seeds). A missing seed, an empty index, or any failure
+returns null — Aurral plays its own radio, which is the designed behavior,
+not an error.
+
+State: `mapping.json` (id -> {mbid,title,artist,album}, swept on the
+15-minute tick with a 5-minute freshness skip; partial writes go to a side
+file so an interrupted sweep never replaces a good cache) and
+`similar-cache.json` in the plugin data folder.
+
+### Migrating from the standalone plugin
+
+1. Install/enable v0.8.0 of this plugin — the settings carry over (same
+   keys: AudioMuse URL, API token, server name).
+2. **Remove or disable the old "audiomuse" (Sonic Radio) plugin from the
+   instance.** Aurral queries only ONE radio plugin — the first by id — and
+   "audiomuse" sorts before "navibeat-audiomuse-mixes", so the old folder
+   would silently shadow the consolidated one.
+3. Radio stays native until the first sweep lands (within 15 minutes of
+   enabling) — the mapping cache starts cold.
 
 ## Install
 
