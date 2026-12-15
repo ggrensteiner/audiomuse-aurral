@@ -1,7 +1,7 @@
 {
   "id": "navibeat-audiomuse-mixes",
   "name": "NaviBeat AudioMuse Mixes",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "api": 1,
   "description": "NaviBeat-compatible daily mixes from Aurral listening history, filled with AudioMuse sonic similarity. Song radio picks sonically similar tracks; flows' plugin share gets one track each from AudioMuse-similar artists. One AudioMuse config serves all three.",
   "uses": [
@@ -184,6 +184,13 @@
       "label": "Genre Radios (3)",
       "type": "boolean",
       "help": "Top genres from the library browse page, your plays first. Default on.",
+      "default": true
+    },
+    {
+      "key": "navibeatCompatible",
+      "label": "NaviBeat compatibility",
+      "type": "boolean",
+      "help": "On (default): mixes carry the nb1 wire format and a control playlist receives re-roll commands from the NaviBeat apps. Note: that control playlist shows in your playlist list and cannot be hidden. Off: the plugin writes ordinary playlists for use in Aurral.",
       "default": true
     }
   ],

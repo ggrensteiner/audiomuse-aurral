@@ -21,8 +21,9 @@ global `fetch`); no secrets outside Aurral's encrypted plugin settings.
 
 ## What you get
 
-Fifteen mix families plus a control playlist, each family with its own
-on/off toggle in the plugin settings (navibeat's switch names):
+Fifteen mix families, each with its own on/off toggle in the plugin
+settings (navibeat's switch names), plus an optional control playlist
+(see "NaviBeat compatibility" below):
 
 | Family | Count | Default | Data path | Selection |
 |---|---|---|---|---|
@@ -42,9 +43,11 @@ on/off toggle in the plugin settings (navibeat's switch names):
 Defaults follow navibeat's rule — everything ON except Never Played, the only
 mix off by default upstream.
 
-All mixes are ordinary Aurral playlists that the **NaviBeat apps** (Android/iOS)
-recognize: shelf them by hour of day, show covers, and re-roll them from your
-phone through the control mailbox.
+With **NaviBeat compatibility** on (the default), the mixes are ordinary
+Aurral playlists that the **NaviBeat apps** (Android/iOS) recognize: shelf
+them by hour of day, show covers, and re-roll them from your phone through
+the control mailbox. With it off, they are ordinary Aurral playlists, full
+stop — no wire format, no mailbox (details below).
 
 ## How it works
 
@@ -74,16 +77,51 @@ phone through the control mailbox.
    truncation eats the human tail first). Numbered families keep stable
    identities ("Daily Mix 2" is always nb1 slot `2`); singles carry
    kind = slot = family key; Wrapped's slot is the year.
-5. **Control mailbox:** the plugin creates an `NaviBeat AudioMuse Mixes (control)`
-   playlist. NaviBeat clients write `nb1:cmd:reroll:<slot>:<nonce>` (or
-   `nb1:cmd:refresh`) commands into its description; the plugin polls every 15
-   minutes, regenerates, and answers with `nb1:res:` lines. Malformed commands
-   are cleared, never guessed.
-6. **Idempotency:** fixed names, reuse only when owner AND `nb1:` kind+slot
-   match, hand-made or foreign playlists are never adopted or touched, an
-   empty selection never empties a playlist, deleted playlists are recreated,
-   and an idle tick (everything already generated today) does not even page
-   the history.
+5. **Control mailbox** (NaviBeat compatibility on only): the plugin creates
+   an `NaviBeat AudioMuse Mixes (control)` playlist. NaviBeat clients write
+   `nb1:cmd:reroll:<slot>:<nonce>` (or `nb1:cmd:refresh`) commands into its
+   description; the plugin polls every 15 minutes, regenerates, and answers
+   with `nb1:res:` lines. Malformed commands are cleared, never guessed.
+   Compatibility off: no control playlist is created or read, ever.
+6. **Idempotency:** fixed names, reuse only when owner AND (`nb1:` kind+slot,
+   or the attribution line in plain mode) match, hand-made or foreign
+   playlists are never adopted or touched, an empty selection never empties a
+   playlist, deleted playlists are recreated, and an idle tick (everything
+   already generated today) does not even page the history.
+
+## NaviBeat compatibility (settings checkbox)
+
+One checkbox, default **on**, governing what the generated playlists look
+like and whether the NaviBeat re-roll protocol is live:
+
+- **On (default):** every mix description carries the published `nb1:` wire
+  format, and the control mailbox playlist is created and polled so the
+  NaviBeat apps can shelf and re-roll your mixes. Note the control playlist
+  shows in your Aurral playlist list and **cannot be hidden** — that is the
+  price of the re-roll protocol (see Known limitations).
+- **Off:** the plugin writes ordinary playlists for use in Aurral only —
+  human sentence plus the attribution line, no `nb1:` machine line, and no
+  control playlist is created or read. Song radio and flow sources are
+  unaffected; they never touched the wire format.
+
+**Toggling is safe in both directions on a live system.** The mode is
+recorded in plugin state; when the setting differs from the recorded mode,
+the next tick forces one regeneration pass that day, so the flip takes
+effect immediately instead of at tomorrow's due date:
+
+- **On → off:** existing playlists keep their identity (same playlist, same
+  tracks — selection is deterministic, so the flip changes description
+  format only, never the music). Descriptions are rewritten without the
+  `nb1:` line. A control playlist created while on is left alone, unread and
+  unwritten — delete it by hand if you want it gone; it is never touched
+  again while off.
+- **Off → on:** playlists written in plain mode are recognized by their
+  attribution line (not just by `nb1:` markers), so the wire format is
+  restored in place — no duplicates — and the control playlist is recreated
+  on the next tick.
+- Hand-made and foreign playlists are never adopted or modified in either
+  mode; the attribution line is an exact-line match, so a hand-made
+  description merely mentioning the plugin is not enough to be adopted.
 
 ## Two credentials, and why (Aurral 3.3.0 reality)
 
@@ -227,9 +265,12 @@ file so an interrupted sweep never replaces a good cache) and
    - **Time zone** (e.g. `America/Denver`) — slot windows follow that clock,
      not the container's UTC.
    - Family toggles (defaults follow navibeat: all ON except Never Played).
+   - **NaviBeat compatibility** (default on): off writes ordinary Aurral
+     playlists only — no `nb1:` wire format, no control playlist.
 3. Press **Test**: checks AudioMuse reachability, Subsonic auth as the
    configured user, play-history reachability, slot state (`Slots: N/M
-   generated`), the library filter, and the control playlist.
+   generated`), the library filter, and the control playlist (or reports
+   compatibility off).
 4. **Enable.** Mixes generate on the first tick (schedule: 15 min) and
    re-check daily, plus on every control command.
 
@@ -258,8 +299,10 @@ file so an interrupted sweep never replaces a good cache) and
   only re-ranks (unlisted playlists fall to the end, they never disappear).
   The control playlist must stay visible for the re-roll protocol, and
   deleting it breaks re-roll until the plugin recreates it. **Workaround:**
-  drag it to the bottom of the sidebar's custom order. A real fix is an
-  upstream sidebar hide/pin feature.
+  drag it to the bottom of the sidebar's custom order — or turn NaviBeat
+  compatibility off, which stops creating and polling the playlist entirely
+  (an existing one is left in place for you to delete by hand). A real fix
+  is an upstream sidebar hide/pin feature.
 
 ## Dev harness
 

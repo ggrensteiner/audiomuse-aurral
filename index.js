@@ -41,10 +41,20 @@
 //   timeofday / rediscover — shelf them, and write re-roll commands into a
 //   control playlist (kind control) whose description is polled here.
 //
-// - Idempotency: fixed playlist names, reuse only when owner AND nb1
-//   kind+slot match, never touch a hand-made playlist, leave a playlist
-//   alone when selection comes up empty, deterministic ranking (no RNG),
-//   and no playlist write when nothing changed.
+// - NaviBeat compatibility (settings toggle, default on): off, the mixes
+//   are written as ordinary Aurral playlists — the human sentence plus the
+//   attribution line, no nb1 machine line — and the control playlist is
+//   never created or polled. Attribution-marked playlists are recognized
+//   either way, so toggling back on re-adds the wire format in place. A
+//   mode change forces one regeneration pass that day, so the toggle takes
+//   effect immediately — deterministic selection means only the description
+//   format changes, never the tracks.
+//
+// - Idempotency: fixed playlist names, reuse only when owner AND (nb1
+//   kind+slot, or the attribution line in plain mode) match, never touch a
+//   hand-made playlist, leave a playlist alone when selection comes up
+//   empty, deterministic ranking (no RNG), and no playlist write when
+//   nothing changed.
 
 import { readFile, writeFile, rename, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -183,6 +193,13 @@ function boolOr(value, fallback) {
   return fallback;
 }
 
+// NaviBeat compatibility (settings toggle, default on): nb1 wire format in
+// mix descriptions plus the control playlist mailbox. Off: ordinary Aurral
+// playlists only — no machine line, no control playlist.
+function navibeatOn(settings) {
+  return boolOr(settings.navibeatCompatible, true);
+}
+
 // Slot windows and the daily date label must follow the LISTENER's wall
 // clock, not the server process's clock — navibeat-mixes v0.9.35 fixed the
 // same UTC bug for Navidrome by reading the server offset. An explicit IANA
@@ -262,15 +279,24 @@ function formatMetaLine(meta) {
   return ["nb1", meta.kind, meta.slot, meta.date, meta.mode, String(meta.count)].join(":");
 }
 
-function makeDescription(human, meta) {
-  let text = `${normalizeText(human)}\n${ATTRIBUTION}\n${formatMetaLine(meta)}`;
+function makeDescription(human, meta, navibeat = true) {
+  // Off: attribution only — the nb1 machine line is what the NaviBeat apps
+  // parse, and plain-Aurral mode has no use for it.
+  const tail = navibeat ? `${ATTRIBUTION}\n${formatMetaLine(meta)}` : ATTRIBUTION;
+  let text = `${normalizeText(human)}\n${tail}`;
   if (text.length > DESCRIPTION_MAX) {
     // Truncate the human sentence, never the machine tail.
-    const budget = DESCRIPTION_MAX - ATTRIBUTION.length - formatMetaLine(meta).length - 2;
+    const budget = DESCRIPTION_MAX - tail.length - 1;
     const shortened = budget > 20 ? `${normalizeText(human).slice(0, budget)}…` : normalizeText(human).slice(0, 20);
-    text = `${shortened}\n${ATTRIBUTION}\n${formatMetaLine(meta)}`;
+    text = `${shortened}\n${tail}`;
   }
   return text;
+}
+
+// The attribution line doubles as the identity marker for playlists written
+// while compatibility was off (no nb1 line to match on). Exact line, trimmed.
+function hasAttribution(comment) {
+  return String(comment || "").split("\n").some((line) => line.trim() === ATTRIBUTION);
 }
 
 function parseMeta(comment) {
@@ -768,8 +794,9 @@ async function readPlaylist(settings, api, id) {
   };
 }
 
-// Reuse only when owner AND nb1 kind+slot match. A name collision with a
-// hand-made or foreign playlist is reported, never adopted.
+// Reuse when owner AND (nb1 kind+slot, or the attribution line for plain
+// mode) match. A name collision with a hand-made or foreign playlist is
+// reported, never adopted.
 async function findMix(settings, api, name, kind, slot, username) {
   const found = await findOwnedPlaylist(settings, api, name, username);
   if (!found.ok) return found;
@@ -778,6 +805,9 @@ async function findMix(settings, api, name, kind, slot, username) {
     if (!pl.ok) return pl;
     const meta = parseMeta(pl.comment);
     if (meta && meta.kind === kind && meta.slot === slot) return { ok: true, playlist: pl };
+    // Written while NaviBeat compatibility was off: attribution, no wire
+    // line. Still ours to refresh — never a collision, never duplicated.
+    if (hasAttribution(pl.comment)) return { ok: true, playlist: pl };
   }
   return { ok: true, playlist: null, collision: found.matches.length > 0 };
 }
@@ -1342,7 +1372,7 @@ async function generateSlot(settings, api, state, built, slot, size, cap, userna
     date: localDate(),
     mode,
     count: mix.length,
-  });
+  }, navibeatOn(settings));
   await writeMix(settings, api, state, { name, kind, slot, comment, songIds, label: slot, mode, username });
   if (state.lastError && state.lastError.slot === slot) state.lastError = null;
 }
@@ -1467,7 +1497,7 @@ async function generateExtraSlot(settings, api, state, built, events, libRows, s
     return;
   }
   const songIds = selection.map((t) => `song:recording:${t.mbid}`);
-  const comment = makeDescription(extraSentence(fam, subject), { kind, slot, date: localDate(), mode, count: selection.length });
+  const comment = makeDescription(extraSentence(fam, subject), { kind, slot, date: localDate(), mode, count: selection.length }, navibeatOn(settings));
   await writeMix(settings, api, state, { name, kind, slot, comment, songIds, label: slotKey, mode, username });
   if (state.lastError && state.lastError.slot === slotKey) state.lastError = null;
 }
@@ -2042,7 +2072,9 @@ export default {
         : ` Slots: ${generatedCount}/${slotKeys.length} generated.`],
       [1, state.lastError ? ` Last slot error${state.lastError.at ? ` (${agoText(Date.now() - state.lastError.at)} ago)` : ""}: ${state.lastError.slot}: ${truncateText(state.lastError.message, 80)}.` : ""],
       [1, filterLine],
-      [2, state.control && state.control.playlistId ? " Control playlist exists (NaviBeat re-roll works)." : ""],
+      [2, !navibeatOn(settings)
+        ? " NaviBeat compatibility off: ordinary Aurral playlists, no control mailbox."
+        : (state.control && state.control.playlistId ? " Control playlist exists (NaviBeat re-roll works)." : "")],
       [2, radioLine],
       [3, dryLine],
       [3, state.history ? ` Last history read: ${state.history.events} plays, ${state.history.skippedNoMbid} skipped without MBID.` : ""],
@@ -2067,22 +2099,43 @@ export default {
     // against that username. Play history uses the personal API key.
     const username = usernameOf(settings);
 
-    // Mailbox first: a re-roll command forces regeneration, and the
-    // same-day check below then sees today's date and skips.
-    try {
-      const control = await ensureControl(settings, api, state, username);
-      if (control.ok && control.playlist) {
-        await pollMailbox(settings, api, control.playlist, async (slots) => {
-          await generateDue(settings, api, state, username, { forceSlots: slots, force: true, dataFolder });
-          await saveState(dataFolder, state);
-        });
+    // Mode-change safety: the compatibility toggle must take effect the day
+    // it is flipped, not at the next midnight. When the recorded mode
+    // differs from the setting, one forced regeneration pass rewrites
+    // today's playlists. Selection is deterministic, so the flip changes
+    // description format only — never the tracks, never duplicate playlists.
+    const navibeat = navibeatOn(settings);
+    // undefined = the state file predates the toggle: force one normalization
+    // pass so the recorded mode always matches what the playlists carry. For
+    // ON that pass is a content no-op (identical descriptions); for a pre-set
+    // OFF it plainifies immediately instead of waiting for tomorrow.
+    const modeChanged = state.navibeatMode !== navibeat;
+    if (modeChanged && state.navibeatMode !== undefined) {
+      log(`NaviBeat compatibility ${state.navibeatMode ? "on" : "off"} -> ${navibeat ? "on" : "off"}: rewriting today's playlists to match`);
+    }
+
+    // Mailbox first (NaviBeat compatibility on only): a re-roll command
+    // forces regeneration, and the same-day check below then sees today's
+    // date and skips. Plain mode never creates or polls the control list.
+    if (navibeat) {
+      try {
+        const control = await ensureControl(settings, api, state, username);
+        if (control.ok && control.playlist) {
+          await pollMailbox(settings, api, control.playlist, async (slots) => {
+            await generateDue(settings, api, state, username, { forceSlots: slots, force: true, dataFolder });
+            await saveState(dataFolder, state);
+          });
+        }
+      } catch (error) {
+        log(`mailbox pass failed: ${String((error && error.message) || error)}`);
       }
-    } catch (error) {
-      log(`mailbox pass failed: ${String((error && error.message) || error)}`);
     }
 
     try {
-      await generateDue(settings, api, state, username, { dataFolder });
+      await generateDue(settings, api, state, username, { force: modeChanged, dataFolder });
+      // Record only on success: a failed pass leaves the mode unrecorded so
+      // the next tick retries the forced rewrite instead of sleeping till tomorrow.
+      state.navibeatMode = navibeat;
     } catch (error) {
       log(`generation pass failed: ${String((error && error.message) || error)}`);
     }

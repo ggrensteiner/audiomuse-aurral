@@ -7,7 +7,8 @@
 // idle pass), hand-made/foreign playlist protection, burst dedup, MBID-less
 // skips, control mailbox (reroll / refresh / malformed / unknown-slot),
 // fallback mode with too little history, deleted-playlist recreation, bad API
-// key failing gracefully, and test() reporting.
+// key failing gracefully, test() reporting, and the NaviBeat-compatibility
+// toggle (plain mode, mailbox off, toggling back on without duplicates).
 //
 // Auth model under test (Aurral 3.3.0 reality): Subsonic calls authenticate
 // with username/password — 3.3.0 rejects the OpenSubsonic apiKey parameter
@@ -1036,6 +1037,87 @@ try {
     check("run17: bad token throws with guidance", /rejected the API token/i.test(String(e && e.message)), String(e && e.message).slice(0, 80));
   }
   radioMode = false;
+
+  // ------------------------------------------------ run 18: compatibility toggle
+  // Both directions on an EXISTING system: the store still holds the
+  // playlists earlier runs wrote, so every check is about flipping the
+  // switch on a live library — in place, no duplicates, no track churn.
+  console.log("\n== run 18: NaviBeat compatibility off ==");
+  const settings18 = { ...settings, navibeatCompatible: false };
+  const dataFolder18 = path.join(tmpRoot, "data18");
+  const control18 = "NaviBeat AudioMuse Mixes (control)";
+  const attr18 = "Made by NaviBeat AudioMuse Mixes \u00b7 aurral";
+  const controlId18 = byName(control18)[0].id;
+  // A hand-made namesake proves plain mode still never adopts or touches it.
+  const handmade18 = {
+    id: "handmade-18", name: "Morning", owner: OWNER,
+    comment: "hand made \u2014 do not touch", songIds: ["song:recording:zz-18"],
+  };
+  subStore.playlists.push(handmade18);
+  // A left-behind command proves the mailbox is truly off: polled, it would
+  // be consumed and answered; off, it must sit there untouched.
+  byName(control18)[0].comment += "\nnb1:cmd:reroll:morning:off18";
+  const callsBefore18 = calls.length;
+  capture();
+  await plugin.scheduled({ settings: settings18, api, dataFolder: dataFolder18 });
+  uncapture();
+  check("run18: mailbox command not consumed while off",
+    byName(control18)[0].comment.includes("nb1:cmd:reroll:morning:off18"));
+  check("run18: control playlist never read while off",
+    !calls.slice(callsBefore18).some((c) => c.method === "getplaylist" && c.url.includes(controlId18)));
+  const ours18 = (name) => byName(name).filter(
+    (p) => p.owner === OWNER && p.comment.split("\n").some((l) => l.trim() === attr18),
+  );
+  const mornings18 = ours18("Morning");
+  check("run18: plain-mode morning mix written once", mornings18.length === 1, JSON.stringify(mornings18.map((p) => p.id)));
+  check("run18: plain description drops the nb1 line",
+    mornings18.length === 1 && !mornings18[0].comment.includes("nb1:"), mornings18[0] && mornings18[0].comment);
+  check("run18: plain description keeps the attribution",
+    mornings18.length === 1 && mornings18[0].comment.includes(attr18));
+  check("run18: hand-made playlist untouched",
+    JSON.stringify(subStore.playlists.find((p) => p.id === "handmade-18")) === JSON.stringify(handmade18));
+  const testOut18 = await plugin.test({ settings: settings18, api, dataFolder: dataFolder18 });
+  const msg18 = (testOut18 && testOut18.message) || "";
+  check("run18: test reports compatibility off", /compatibility off/i.test(msg18), msg18.slice(0, 140));
+  check("run18: test stays within the 500-char cap", msg18.length <= 500, `${msg18.length}`);
+  const morningId18 = mornings18.length === 1 ? mornings18[0].id : "";
+  const morningSongs18 = mornings18.length === 1 ? JSON.stringify(mornings18[0].songIds) : "";
+
+  // Flip ON on the same live system: the mode change must rewrite TODAY's
+  // playlists (forced pass), restore the wire format in place, and re-arm
+  // the mailbox — the left-behind command gets consumed now.
+  console.log("== run 18b: toggled back on, same day ==");
+  capture();
+  await plugin.scheduled({ settings, api, dataFolder: dataFolder18 });
+  uncapture();
+  const control18b = byName(control18)[0];
+  check("run18b: mailbox re-armed, command consumed",
+    control18b.comment.includes("nb1:res:done:morning:off18")
+      && !control18b.comment.includes("nb1:cmd:reroll:morning:off18"),
+    control18b.comment.slice(-120));
+  const mornings18b = byName("Morning").filter((p) => p.owner === OWNER && parseNb1(p.comment));
+  check("run18b: wire format restored in place, no duplicate",
+    mornings18b.length === 1 && mornings18b[0].id === morningId18, JSON.stringify(mornings18b.map((p) => p.id)));
+  const meta18b = mornings18b[0] && parseNb1(mornings18b[0].comment);
+  check("run18b: restored wire line intact",
+    !!meta18b && meta18b.kind === "timeofday" && meta18b.slot === "morning", JSON.stringify(meta18b));
+  check("run18b: track selection unchanged by the toggle",
+    mornings18b.length === 1 && JSON.stringify(mornings18b[0].songIds) === morningSongs18);
+  check("run18b: hand-made playlist still untouched",
+    JSON.stringify(subStore.playlists.find((p) => p.id === "handmade-18")) === JSON.stringify(handmade18));
+
+  // Flip OFF again the same day: plain mode returns, mailbox sleeps again.
+  console.log("== run 18c: toggled off again, same day ==");
+  byName(control18)[0].comment += "\nnb1:cmd:reroll:evening:off18c";
+  capture();
+  await plugin.scheduled({ settings: settings18, api, dataFolder: dataFolder18 });
+  uncapture();
+  const mornings18c = ours18("Morning");
+  check("run18c: plain descriptions back in place",
+    mornings18c.length === 1 && mornings18c[0].id === morningId18 && !mornings18c[0].comment.includes("nb1:"),
+    JSON.stringify(mornings18c.map((p) => p.id)));
+  check("run18c: mailbox asleep again (command untouched)",
+    byName(control18)[0].comment.includes("nb1:cmd:reroll:evening:off18c"));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exitCode = failed ? 1 : 0;
