@@ -19,7 +19,7 @@
 // NOTE: fixture secrets are built from char codes on purpose — this repo's
 // file-write pipeline rewrites literal secret-looking strings to "***".
 
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import plugin from "../index.js";
@@ -33,6 +33,7 @@ let failCreateName = ""; // run 9: fail createplaylist for this exact name
 let sweepOmit = ""; // run 10: omit this MBID from the library sweep
 let sweepFail = false; // run 11: make the library sweep endpoint fail
 let ghostMode = false; // run 12: history includes an unresolvable-MBID track
+let flowSimFail = false; // run 16: make /api/similar_artists fail
 // run 13+: star data for the queue's favorite filter. 13 tracks: passes
 // MinMixSize even after the artist cap (Morning Band 4 -> 3).
 const LOVED = new Set(["fl-1", "fl-2", "fl-3", "fl-4", "fl-5", "fl-6", "fl-7", "fl-8", "m-1", "m-2", "m-3", "m-4", "m-5"]);
@@ -263,10 +264,52 @@ function amHandler(u, init) {
     }
     return json(200, rows);
   }
+  // Run 16 (flowSource): seed artists expand to similar artists; each similar
+  // artist's tracks come back with the item_id forms production uses. The
+  // "Morning Band" row exists only to prove the seed itself is skipped.
+  if (u.pathname === "/api/similar_artists") {
+    if (flowSimFail) return json(500, { error: "similar_artists exploded" });
+    const table = {
+      "Morning Band": ["AM Artist 5", "PM Artist 1", "Morning Band"],
+      "Old Band": [],
+    };
+    const artist = u.searchParams.get("artist") || "";
+    return json(200, (table[artist] || []).map((name, i) => ({
+      artist: name,
+      artist_id: `artist:mbid:00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      divergence: 0.05 + i * 0.01,
+      track_count: 10,
+    })));
+  }
+  if (u.pathname === "/api/search_tracks") {
+    const rows = {
+      // ghost-1 is NOT in the sweep library: the unmapped candidate must be
+      // skipped, and the album-song:<n>:recording:<mbid> form must still parse.
+      "AM Artist 5": [
+        { item_id: "song:recording:ghost-1", title: "Ghost Track", author: "Ghost Artist", album: "Ghost Album" },
+        { item_id: "album-song:77:recording:m-5", title: "Morning Track 5", author: "AM Artist 5", album: "AM Album 2" },
+      ],
+      "PM Artist 1": [{ item_id: "song:recording:a-1", title: "PM Track 1", author: "PM Artist 1", album: "PM Album" }],
+      "Morning Band": [{ item_id: "song:recording:m-1", title: "Morning Track 1", author: "Morning Band", album: "AM Album 1" }],
+    };
+    const artist = u.searchParams.get("artist") || "";
+    return json(200, rows[artist] || []);
+  }
   return json(404, { error: "not found" });
 }
 
 // ------------------------------------------------------------- admin stub
+
+// The stub library = every MBID the fixture history plays, plus the filler
+// MBIDs AudioMuse's similar_tracks returns (in production AudioMuse's index
+// is built FROM the library, so its tracks always resolve there). Hoisted so
+// run 16 (flowSource) can derive expected numeric ids from the same fixture.
+const sweepBase = [
+  ...new Set([
+    ...events.map((e) => e.trackMbid).filter(Boolean),
+    ...Array.from({ length: 12 }, (_, i) => `fl-${i + 1}`),
+  ]),
+];
 
 function adminHandler(u, init) {
   calls.push({ method: `admin:${u.pathname}`, url: u.toString() });
@@ -303,12 +346,7 @@ function adminHandler(u, init) {
     const qbad = (v) => typeof v !== "number" || !Number.isInteger(v);
     if (qbad(qbody.limit) || qbody.limit < 1 || qbody.limit > 100) return json(400, { error: "Invalid limit" });
     if (qbad(qbody.offset) || qbody.offset < 0) return json(400, { error: "Invalid offset" });
-    const all = [
-      ...new Set([
-        ...events.map((e) => e.trackMbid).filter(Boolean),
-        ...Array.from({ length: 12 }, (_, i) => `fl-${i + 1}`),
-      ]),
-    ].filter((m) => m !== sweepOmit);
+    const all = sweepBase.filter((m) => m !== sweepOmit);
     // Extended-family filters (run 13+): favorite = starred, sort=released
     // reverses (a stand-in for release-date order), genre filters by the
     // fixture map. Row artists use the fixture's artists so anchor grouping
@@ -762,6 +800,61 @@ try {
     Object.keys(st15.slots).join(","));
   check("run15: Never Played defaults OFF", !st15.slots.neverplayed);
   check("run15: no slot failed", !st15.lastError, st15.lastError ? `${st15.lastError.slot}: ${st15.lastError.message}` : "");
+
+  console.log("== run 16: flowSource (the flow's plugin share) ==");
+  sweepFail = false; sweepOmit = ""; flowSimFail = false;
+  const dataFolder16 = path.join(tmpRoot, "data16");
+  const flowUser = { id: 7, username: OWNER, role: "user" };
+  const idOf = (mbid) => 1000 + sweepBase.indexOf(mbid);
+  const ans16 = await plugin.flowSource({
+    settings, api, dataFolder: dataFolder16, user: flowUser,
+    count: 4, artists: ["Morning Band", "Old Band"],
+  });
+  const ids16 = (ans16 && ans16.trackIds) || [];
+  check("run16: answer is {trackIds}", !!ans16 && Array.isArray(ans16.trackIds), JSON.stringify(ans16));
+  check("run16: pool order — AM Artist 5 (m-5) then PM Artist 1 (a-1)",
+    JSON.stringify(ids16) === JSON.stringify([idOf("m-5"), idOf("a-1")]), ids16.join(","));
+  check("run16: seed itself skipped (no Morning Band track)", !ids16.includes(idOf("m-1")));
+  check("run16: unmapped MBID dropped, album-song item_id parsed", ids16.includes(idOf("m-5")));
+  check("run16: count respected, ids positive integers",
+    ids16.length <= 4 && ids16.every((id) => Number.isInteger(id) && id > 0), ids16.join(","));
+  const ans16b = await plugin.flowSource({
+    settings, api, dataFolder: dataFolder16, user: flowUser, count: 1, artists: ["Morning Band"],
+  });
+  check("run16: count cap — one id for count=1",
+    !!ans16b && ans16b.trackIds.length === 1 && ans16b.trackIds[0] === idOf("m-5"), JSON.stringify(ans16b));
+  const queueBefore16 = countAdmin("/api/library/tracks/queue");
+  const ans16c = await plugin.flowSource({
+    settings, api, dataFolder: dataFolder16, user: flowUser, count: 4, artists: ["Morning Band", "Old Band"],
+  });
+  check("run16: warm cache — no re-sweep on second call",
+    countAdmin("/api/library/tracks/queue") === queueBefore16 && !!ans16c && ans16c.trackIds.length === 2);
+  check("run16: no artists -> null",
+    (await plugin.flowSource({ settings, api, dataFolder: dataFolder16, user: flowUser, count: 4, artists: [] })) === null);
+  check("run16: zero count -> null",
+    (await plugin.flowSource({ settings, api, dataFolder: dataFolder16, user: flowUser, count: 0, artists: ["Morning Band"] })) === null);
+  check("run16: missing API token -> null",
+    (await plugin.flowSource({ settings: { ...settings, apiToken: "" }, api, dataFolder: dataFolder16, user: flowUser, count: 4, artists: ["Morning Band"] })) === null);
+  check("run16: no api access (capability off) -> null",
+    (await plugin.flowSource({ settings, dataFolder: dataFolder16, user: flowUser, count: 4, artists: ["Morning Band"] })) === null);
+  flowSimFail = true;
+  check("run16: similar_artists failure -> null, no throw",
+    (await plugin.flowSource({ settings, api, dataFolder: dataFolder16, user: flowUser, count: 4, artists: ["Morning Band"] })) === null);
+  flowSimFail = false;
+  sweepFail = true;
+  check("run16: sweep failure -> null",
+    (await plugin.flowSource({ settings, api, dataFolder: path.join(tmpRoot, "data16b"), user: flowUser, count: 4, artists: ["Morning Band"] })) === null);
+  sweepFail = false;
+  // Pre-upgrade cache shape (no idByMbid) must be treated as stale and re-swept.
+  const dataFolder16d = path.join(tmpRoot, "data16d");
+  await mkdir(dataFolder16d, { recursive: true });
+  await writeFile(path.join(dataFolder16d, "library-mbids.json"),
+    JSON.stringify({ builtAt: Date.now(), count: 1, mbids: ["m-5"], rows: [["m-5", "AM Artist 5"]] }));
+  const ans16d = await plugin.flowSource({
+    settings, api, dataFolder: dataFolder16d, user: flowUser, count: 4, artists: ["Morning Band"],
+  });
+  check("run16: old-format cache re-swept — ids recovered",
+    !!ans16d && ans16d.trackIds[0] === idOf("m-5"), JSON.stringify(ans16d));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exitCode = failed ? 1 : 0;

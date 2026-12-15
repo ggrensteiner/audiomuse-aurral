@@ -158,6 +158,27 @@ That is the second Aurral schema limit to bite (the first: manifest
   (same gap; album-by-album fetching is not worth the request count), and
   Blend needs both partners' histories (this plugin is one account / one key).
 
+## Flow sources (v0.7.0)
+
+When a flow's mix gives plugins a share, Aurral calls `flowSource` with up to
+10 seed artist names and a track count. The plugin expands each seed through
+AudioMuse's `/api/similar_artists`, takes one Library-resolvable track per
+similar artist (the core flow drops a second track from the same artist
+anyway), and answers with numeric Library track ids — or `null`, leaving the
+share to Aurral's other sources. Partial answers are safe by contract; the
+10-second hard budget is respected with an internal deadline, and a cold
+library cache is swept inside it.
+
+What it uses: `audioMuseUrl` + `apiToken` (the same two as the mixes), and
+the plugin's Aurral API access for the `/library/tracks/queue` sweep that
+maps recording MBIDs to numeric track ids — the same daily cache the
+resolvability filter uses (`library-mbids.json`, now also carrying
+`idByMbid`). Pre-upgrade caches are re-swept once.
+
+Requires an Aurral build with the flow-source capability (upstream PR
+lklynet/aurral#2948, branch `feat/plugin-flow-sources`). On stock main the
+manifest flag is inert and the plugin behaves exactly as before.
+
 ## Install
 
 1. Copy this folder (`manifest.json`, `index.js`, `LICENSE`, and optionally

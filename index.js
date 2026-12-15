@@ -64,6 +64,10 @@ const LIB_MBID_TTL_MS = 24 * 3600000; // re-sweep once a day
 const SEEDS_PER_MIX = 6;
 const SIMILAR_N = 15;
 const SIMILAR_TIMEOUT_MS = 8000;
+const FLOW_BUDGET_MS = 9000; // flowSource's hard limit is 10 s — keep a margin
+const FLOW_CALL_TIMEOUT_MS = 2500; // per AudioMuse call inside flowSource
+const SIMILAR_PER_SEED = 5; // similar artists pulled per seed artist
+const SEARCH_N_PER_ARTIST = 4; // candidate tracks per similar artist
 const SUBSONIC_TIMEOUT_MS = 15000;
 const DESCRIPTION_MAX = 255; // Navidrome's declared comment limit; stay under it
 const ATTRIBUTION = "Made by NaviBeat AudioMuse Mixes · aurral";
@@ -323,23 +327,38 @@ async function saveState(dataFolder, state) {
 // admin key (same pattern as the radio plugin) and caches a day.
 // Fail-open: when the sweep is unavailable we generate without the filter —
 // worst case is the previous behaviour — and say so loudly.
-async function loadLibraryMbids(api, dataFolder) {
+async function loadLibraryMbids(api, dataFolder, { deadlineMs = 0 } = {}) {
   const file = path.join(dataFolder, LIBRARY_MBIDS_FILE);
+  const startedAt = Date.now();
+  try {
+    await mkdir(dataFolder, { recursive: true });
+  } catch {
+    /* if the folder cannot be created the cache write below simply fails */
+  }
   let cached = null;
   try {
     cached = JSON.parse(await readFile(file, "utf8"));
   } catch {
     cached = null;
   }
-  if (cached && Array.isArray(cached.mbids) && Array.isArray(cached.rows) && Date.now() - (cached.builtAt || 0) < LIB_MBID_TTL_MS) {
-    return { mbids: new Set(cached.mbids), rows: cached.rows, error: "" };
+  // A cache hit must carry idByMbid (v0.7.0+); pre-upgrade caches re-sweep once.
+  if (cached && Array.isArray(cached.mbids) && Array.isArray(cached.rows)
+      && cached.idByMbid && typeof cached.idByMbid === "object"
+      && Date.now() - (cached.builtAt || 0) < LIB_MBID_TTL_MS) {
+    return { mbids: new Set(cached.mbids), rows: cached.rows, idByMbid: cached.idByMbid, error: "" };
   }
   const mbids = [];
   const rows = []; // [mbid, artist] — the artist grouping the extended families need
+  const idByMbid = {}; // lowercase recording mbid -> numeric Library track id (flowSource)
+  let partial = false;
   let offset = 0;
   let pages = 0;
   try {
     while (pages < LIB_SWEEP_MAX_PAGES) {
+      if (deadlineMs && Date.now() - startedAt > deadlineMs) {
+        partial = true; // flowSource's budget ran out mid-sweep; use what we have
+        break;
+      }
       const response = await fetch(`${api.url}/library/tracks/queue`, {
         method: "POST",
         headers: { "X-Api-Key": api.key, "Content-Type": "application/json" },
@@ -353,6 +372,11 @@ async function loadLibraryMbids(api, dataFolder) {
         if (mbid) {
           mbids.push(mbid);
           rows.push([mbid, normalizeText(row && row.artist)]);
+          // Numeric Library id for flowSource's mbid -> trackIds mapping
+          // (radio plugin's pattern: libraryTrackId, falling back to the
+          // wire id). Keyed lowercase, like recordingMbidFromSongId's output.
+          const libId = row && (row.libraryTrackId ?? Number(row.id));
+          if (Number.isInteger(libId) && libId > 0) idByMbid[normalizeKey(mbid)] = libId;
         }
       }
       pages += 1;
@@ -362,21 +386,23 @@ async function loadLibraryMbids(api, dataFolder) {
   } catch (error) {
     const message = String((error && error.message) || error);
     log(`library sweep failed (${message}); generating WITHOUT the resolvability filter`);
-    return { mbids: null, rows: [], error: message };
+    return { mbids: null, rows: [], idByMbid: null, error: message };
   }
   if (!mbids.length) {
     log("library sweep returned no MBIDs; generating WITHOUT the resolvability filter");
-    return { mbids: null, rows: [], error: "sweep returned no MBIDs" };
+    return { mbids: null, rows: [], idByMbid: null, error: "sweep returned no MBIDs" };
   }
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    await writeFile(tmp, JSON.stringify({ builtAt: Date.now(), count: mbids.length, mbids, rows }));
-    await rename(tmp, file);
-  } catch {
-    /* a failed cache write is not fatal */
+  if (!partial) {
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify({ builtAt: Date.now(), count: mbids.length, mbids, rows, idByMbid }));
+      await rename(tmp, file);
+    } catch {
+      /* a failed cache write is not fatal */
+    }
   }
-  log(`library sweep: ${mbids.length} MBIDs in ${pages} pages`);
-  return { mbids: new Set(mbids), rows, error: "" };
+  log(`library sweep: ${mbids.length} MBIDs in ${pages} pages${partial ? " (deadline hit — partial, not cached)" : ""}`);
+  return { mbids: new Set(mbids), rows, idByMbid, error: partial ? "sweep deadline hit (partial map)" : "" };
 }
 
 // --------------------------------------------------------- Subsonic client
@@ -1502,6 +1528,101 @@ async function generateDue(settings, api, state, username, { forceSlots = null, 
 // ----------------------------------------------------------------- exports
 
 export default {
+  // flowSource — plugin-api.md "Flow sources": when a flow's mix gives plugins
+  // a share, Aurral calls this with { settings, api, dataFolder, user, count,
+  // artists } — artists being up to 10 seed names — and expects { trackIds }
+  // of numeric Library ids in play order (max 500), or null to leave the
+  // share to Aurral's other sources. Hard budget 10 s (radio-style); we keep
+  // an internal deadline, answer partial, and never throw.
+  async flowSource(input) {
+    const { settings = {}, api, dataFolder } = input || {};
+    const want = Math.min(Math.max(numberOr(input && input.count, 0), 0), 500);
+    const seeds = (Array.isArray(input && input.artists) ? input.artists : [])
+      .map(normalizeText)
+      .filter(Boolean)
+      .slice(0, 10);
+    if (!want || !seeds.length) return null;
+    if (!normalizeText(settings.audioMuseUrl) || !normalizeText(settings.apiToken)) {
+      log("flowSource: AudioMuse URL or API token is not set — leaving the share to Aurral");
+      return null;
+    }
+    if (!api || !api.url || !api.key) {
+      log("flowSource: no Aurral API access — cannot map MBIDs to Library ids; leaving the share to Aurral");
+      return null;
+    }
+    const deadline = Date.now() + FLOW_BUDGET_MS;
+    const remaining = () => Math.max(0, deadline - Date.now());
+    try {
+      // 1. Library map: recording MBID -> numeric Library track id. The
+      //    scheduled tick keeps this cache warm; the deadline keeps a cold
+      //    sweep inside the flow budget (a partial map still yields valid ids).
+      const lib = await loadLibraryMbids(api, dataFolder, {
+        deadlineMs: Math.max(0, Math.min(remaining() - 1500, 6000)),
+      });
+      const idByMbid = lib && lib.idByMbid;
+      if (!idByMbid || !Object.keys(idByMbid).length) {
+        log(`flowSource: no MBID->id map (${(lib && lib.error) || "empty library"}) — leaving the share to Aurral`);
+        return null;
+      }
+      // 2. Expand the seeds into similar artists (AudioMuse), deduped against
+      //    the seeds themselves and across seeds. Pool order keeps AudioMuse's
+      //    ranking — closest to each seed first.
+      const seedKeys = new Set(seeds.map(normalizeKey));
+      const pools = [];
+      const poolKeys = new Set();
+      const poolCap = Math.max(want * 2, 10);
+      for (const seed of seeds) {
+        if (pools.length >= poolCap || remaining() <= 800) break;
+        const sim = await amCall(settings, "/api/similar_artists", { artist: seed, n: SIMILAR_PER_SEED },
+          { timeoutMs: Math.min(FLOW_CALL_TIMEOUT_MS, remaining()) });
+        if (sim.status !== 200 || !Array.isArray(sim.data)) {
+          log(`flowSource: similar_artists for "${seed}" answered ${sim.status || sim.error}`);
+          continue;
+        }
+        for (const row of sim.data) {
+          const name = normalizeText(row && row.artist);
+          const key = normalizeKey(name);
+          if (!name || seedKeys.has(key) || poolKeys.has(key)) continue;
+          poolKeys.add(key);
+          pools.push({ artist: name, id: 0 });
+        }
+      }
+      if (!pools.length) {
+        log("flowSource: AudioMuse named no similar artists — leaving the share to Aurral");
+        return null;
+      }
+      // 3. One track per similar artist — the core flow drops a second track
+      //    from the same artist anyway — taking the first candidate whose
+      //    recording MBID maps into the Library. Both item_id forms parse
+      //    (song:recording:<mbid> and album-song:<n>:recording:<mbid>).
+      const trackIds = [];
+      for (const pool of pools) {
+        if (trackIds.length >= want || remaining() <= 400) break;
+        const res = await amCall(settings, "/api/search_tracks", { artist: pool.artist, n: SEARCH_N_PER_ARTIST },
+          { timeoutMs: Math.min(FLOW_CALL_TIMEOUT_MS, remaining()) });
+        if (res.status !== 200 || !Array.isArray(res.data)) continue;
+        for (const row of res.data) {
+          const mbid = recordingMbidFromSongId(row && row.item_id);
+          const id = mbid ? idByMbid[mbid] : 0;
+          if (Number.isInteger(id) && id > 0) {
+            pool.id = id;
+            trackIds.push(id);
+            break;
+          }
+        }
+      }
+      if (!trackIds.length) {
+        log("flowSource: no similar-artist track resolved in the Library — leaving the share to Aurral");
+        return null;
+      }
+      log(`flowSource: ${trackIds.length} id(s) from ${pools.filter((p) => p.id).length} similar artist(s), ${seeds.length} seed(s)`);
+      return { trackIds };
+    } catch (error) {
+      log(`flowSource failed (${String((error && error.message) || error)}) — leaving the share to Aurral`);
+      return null;
+    }
+  },
+
   async test(input) {
     const { settings, api, dataFolder } = input;
     const base = normalizeText(settings.audioMuseUrl).replace(/\/+$/, "");
