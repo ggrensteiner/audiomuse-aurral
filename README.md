@@ -224,6 +224,58 @@ error, the test button counts it — without touching anyone else.
   your playlists stay. Owned playlists are never auto-deleted — same rule
   as single-user mode.
 
+### The friction, and where it comes from
+
+Family mode works inside a host that was not built for it, and three seams
+show. They are host limits, not plugin shortcuts — each names the upstream
+change that would close it.
+
+**Enrollment is a manual copy-paste of your API key.** The host's action
+channel carries the verified clicking user — id, name, role — and nothing
+else: no credential rides along, and the per-plugin machine key (`api.key`)
+resolves to a synthetic system user with an empty history, the wrong owner
+for both surfaces. Until upstream lands a user-scoped token per invocation
+(#2920, accepted; #2446), enrollment is the ritual: Settings → Profile →
+copy the API key → paste it into the prompt. Two consequences to live
+with: the host's prompt does not mask input (type where unseen), and a
+rotated key means re-enrolling (picks survive). The store stays plaintext
+because a plugin cannot reach Aurral's settings encryption — rotatable,
+revocable keys are the mitigation (see above).
+
+**Picks are typed text, not a menu.** The manifest input schema is one text
+field — `label`, `placeholder`, `suggest` — with no selection type and no
+way to pre-fill a current value; the prompt component opens empty and
+replaces the whole input when a suggestion is picked (host code). Choosing
+families therefore means typing them (commas or spaces, any casing). The
+plugin carries three softeners, and they are softeners, not a fix:
+suggestions that accumulate what you typed instead of wiping it (v1.1.1),
+the `list` keyword and the no-input **Show my picks** action to see your
+current selection (v1.1.2), and a placeholder that points at both. A real
+checkbox menu with enable-disable state is an upstream feature request —
+drafted, not filed.
+
+**Status is quiet by design — and sometimes confusingly so.** Generation
+never announces itself in the UI. Three seams to know before you wonder:
+
+- *Fuel:* a mix is built from that user's own scrobbles. A freshly enrolled
+  user with zero play history produces nothing — the slot is skipped with a
+  `no candidates` line in the host log: no error, no playlist, no UI note.
+  Roughly ten scrobbles that resolve to recording MBIDs are enough for
+  fallback mode; without the similarity index finished, that fallback is
+  how every mix fills.
+- *Ownership:* family playlists are written under the enrolled user's name
+  — they appear on that user's playlist page, and may not surface in the
+  admin's view at all.
+- *Idle global pass:* while the configured account is itself enrolled, the
+  server-level pass stays idle on purpose (no duplicate mixes). Server-level
+  silence is correct behavior, not a failure.
+
+When nothing appears, check in this order: the **Test** button (enrolled
+count, picks count, last-run error count), the enrolled user's own
+"Show my picks" / `list` answer (the save path also echoes the last error),
+then the host log — `docker logs <container>`, filtering on `family`,
+`tick:`, `no candidates`, or `pass failed` says exactly which seam bit.
+
 ## Library resolvability filter
 
 Aurral's `createSubsonicPlaylist` resolves every song id against
@@ -401,6 +453,11 @@ with it). The rename is install-level, not data-level:
   admin-scoped overrides were declined (#2949) — family mode is
   deliberately plugin-side: the scheduler fans out per enrolled user inside
   one tick, no upstream change required.
+- **Family mode carries three friction seams** — manual API-key enrollment
+  (#2920/#2446 pending), typed-text picks (no host selection type or
+  pre-fill), and quiet generation status (fuel rule, per-user ownership,
+  idle global pass). All three are host limits with workarounds; see "The
+  friction, and where it comes from" under Family mode.
 - Tracks without a recording MBID are skipped and counted.
 - The similarity index only exists after a completed AudioMuse analysis run;
   until then mixes fill from history (fallback mode) — expected, not a bug.
