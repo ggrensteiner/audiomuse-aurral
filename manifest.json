@@ -90,107 +90,107 @@
       "key": "enableMorning",
       "label": "Morning mix (05:00-11:00)",
       "type": "boolean",
-      "help": "Default on."
+      "help": "Off at install — enable to generate."
     },
     {
       "key": "enableAfternoon",
       "label": "Afternoon mix (11:00-17:00)",
       "type": "boolean",
-      "help": "Default on."
+      "help": "Off at install — enable to generate."
     },
     {
       "key": "enableEvening",
       "label": "Evening mix (17:00-23:00)",
       "type": "boolean",
-      "help": "Default on."
+      "help": "Off at install — enable to generate."
     },
     {
       "key": "enableNight",
       "label": "Night mix (23:00-05:00)",
       "type": "boolean",
-      "help": "Default on."
+      "help": "Off at install — enable to generate."
     },
     {
       "key": "enableRediscover",
       "label": "Rediscover mix",
       "type": "boolean",
-      "help": "The music you play a lot that you have left alone longest."
+      "help": "The music you play a lot that you have left alone longest. Off at install — enable to generate."
     },
     {
       "key": "enableOnRepeat",
       "label": "On Repeat mix",
       "type": "boolean",
-      "help": "What you play on repeat right now: high counts, touched within 30 days. Default on.",
+      "help": "What you play on repeat right now: high counts, touched within 30 days. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableEssentials",
       "label": "Essentials mix",
       "type": "boolean",
-      "help": "Your all-time chart: the most played tracks in your history. Default on.",
+      "help": "Your all-time chart: the most played tracks in your history. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableDiscovery",
       "label": "Discovery mix",
       "type": "boolean",
-      "help": "Once yours, now forgotten: few plays, long gap. Default on.",
+      "help": "Once yours, now forgotten: few plays, long gap. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableLoved",
       "label": "Loved Songs mix",
       "type": "boolean",
-      "help": "Your starred songs, oldest love first. Default on.",
+      "help": "Your starred songs, oldest love first. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableNewMusic",
       "label": "New Music mix",
       "type": "boolean",
-      "help": "Newest library releases, unplayed first. Default on.",
+      "help": "Newest library releases, unplayed first. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableNeverPlayed",
       "label": "Never Played mix",
       "type": "boolean",
-      "help": "Library tracks you have never played, reshuffled daily. Default OFF (navibeat's default).",
+      "help": "Library tracks you have never played, reshuffled daily. Off at install like every toggle — navibeat's rule also keeps it off.",
       "default": false
     },
     {
       "key": "enableWrapped",
       "label": "Wrapped mix",
       "type": "boolean",
-      "help": "Year in review: most played this year. Last year's recap stays on the shelf. Default on.",
+      "help": "Year in review: most played this year. Last year's recap stays on the shelf. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableDailyMix",
       "label": "Daily Mixes (3)",
       "type": "boolean",
-      "help": "Anchor-artist mixes from your most played artists. Default on.",
+      "help": "Anchor-artist mixes from your most played artists. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableArtistRadio",
       "label": "Artist Radios (5)",
       "type": "boolean",
-      "help": "One shelf per top artist you own. Default on.",
+      "help": "One shelf per top artist you own. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "enableGenreRadio",
       "label": "Genre Radios (3)",
       "type": "boolean",
-      "help": "Top genres from the library browse page, your plays first. Default on.",
+      "help": "Top genres from the library browse page, your plays first. Off at install — enable to generate.",
       "default": true
     },
     {
       "key": "navibeatCompatible",
       "label": "NaviBeat compatibility",
       "type": "boolean",
-      "help": "On (default): mixes carry the nb1 wire format and a control playlist receives re-roll commands from the NaviBeat apps. Note: that control playlist shows in your playlist list and cannot be hidden. Off: the plugin writes ordinary playlists for use in Aurral.",
+      "help": "Off at install. When on: mixes carry the nb1 wire format and a control playlist receives re-roll commands from the NaviBeat apps. Note: that control playlist shows in your playlist list and cannot be hidden. When off: the plugin writes ordinary playlists for use in Aurral.",
       "default": true
     }
   ],
