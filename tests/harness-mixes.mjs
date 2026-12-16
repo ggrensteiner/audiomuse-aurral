@@ -1,4 +1,4 @@
-// Smoke test for the NaviBeat AudioMuse Mixes plugin — same stubbed-fetch approach as
+// Smoke test for the audiomuse-aurral plugin (AudioMuse for Aurral) — same stubbed-fetch approach as
 // the radio plugin's harness: no real servers, everything asserted.
 //
 // Covers: first-run generation (5 mixes + control playlist, nb1 wire format,
@@ -530,8 +530,8 @@ try {
   uncapture();
 
   const today = localToday();
-  check("control playlist created", byName("NaviBeat AudioMuse Mixes (control)").length === 1);
-  const control = byName("NaviBeat AudioMuse Mixes (control)")[0];
+  check("control playlist created", byName("audiomuse-aurral (control)").length === 1);
+  const control = byName("audiomuse-aurral (control)")[0];
   const controlMeta = parseNb1(control.comment);
   check("control carries nb1 kind=control", controlMeta && controlMeta.kind === "control", JSON.stringify(controlMeta));
 
@@ -547,7 +547,7 @@ try {
     check(`${slot}: nb1 kind/slot/date/mode/count`,
       meta && meta.slot === slot && meta.date === today && meta.mode === "affinity" && meta.count === pl.songIds.length,
       JSON.stringify(meta));
-    check(`${slot}: description has attribution`, pl.comment.includes("Made by NaviBeat AudioMuse Mixes"));
+    check(`${slot}: description has attribution`, pl.comment.includes("Made by audiomuse-aurral"));
     check(`${slot}: 12 tracks, all song:recording ids, unique`,
       pl.songIds.length === 12 && pl.songIds.every((id) => /^song:recording:[a-z0-9-]+$/i.test(id)) && new Set(pl.songIds).size === 12,
       JSON.stringify(pl.songIds));
@@ -1045,8 +1045,8 @@ try {
   console.log("\n== run 18: NaviBeat compatibility off ==");
   const settings18 = { ...settings, navibeatCompatible: false };
   const dataFolder18 = path.join(tmpRoot, "data18");
-  const control18 = "NaviBeat AudioMuse Mixes (control)";
-  const attr18 = "Made by NaviBeat AudioMuse Mixes \u00b7 aurral";
+  const control18 = "audiomuse-aurral (control)";
+  const attr18 = "Made by audiomuse-aurral \u00b7 aurral";
   const controlId18 = byName(control18)[0].id;
   // A hand-made namesake proves plain mode still never adopts or touches it.
   const handmade18 = {
@@ -1118,6 +1118,32 @@ try {
     JSON.stringify(mornings18c.map((p) => p.id)));
   check("run18c: mailbox asleep again (command untouched)",
     byName(control18)[0].comment.includes("nb1:cmd:reroll:evening:off18c"));
+
+  // ------------------------------------------------ run 19: rename migration
+  // A playlist written by the former navibeat-audiomuse-mixes identity
+  // carries the OLD attribution line. A cold data folder (what a new plugin
+  // id starts with) must adopt it in place — legacy attribution match —
+  // never duplicate or orphan it.
+  console.log("\n== run 19: legacy-attribution adoption (rename migration) ==");
+  const ownedEvening = byName("Evening").filter((p) => p.owner === OWNER);
+  check("run19: exactly one owned Evening before the migration sim", ownedEvening.length === 1, JSON.stringify(ownedEvening.map((p) => p.id)));
+  if (ownedEvening.length === 1) {
+    ownedEvening[0].comment = "Your evening mix, 17:00-23:00.\nMade by NaviBeat AudioMuse Mixes \u00b7 aurral";
+    const dataFolder19 = path.join(tmpRoot, "data19"); // cold: a new id starts with empty state
+    capture();
+    await plugin.scheduled({ settings: settings18, api, dataFolder: dataFolder19 });
+    uncapture();
+    const evenings19 = byName("Evening").filter((p) => p.owner === OWNER);
+    check("run19: legacy playlist adopted in place, not duplicated",
+      evenings19.length === 1 && evenings19[0].id === ownedEvening[0].id,
+      JSON.stringify(evenings19.map((p) => p.id)));
+    check("run19: description rewritten with the new attribution",
+      evenings19.length === 1 && evenings19[0].comment.includes("Made by audiomuse-aurral \u00b7 aurral")
+        && !evenings19[0].comment.includes("Made by NaviBeat AudioMuse Mixes"),
+      evenings19[0] && evenings19[0].comment);
+    check("run19: plain mode respected (no nb1 line)",
+      evenings19.length === 1 && !evenings19[0].comment.includes("nb1:"));
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exitCode = failed ? 1 : 0;

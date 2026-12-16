@@ -1,4 +1,4 @@
-# NaviBeat AudioMuse Mixes — for Aurral
+# audiomuse-aurral — AudioMuse for Aurral
 
 Scheduled, NaviBeat-compatible playlists generated from your listening history
 and filled with [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI)
@@ -7,11 +7,13 @@ Navidrome anywhere in the loop. AudioMuse analyzes Aurral directly through its
 Subsonic/OpenSubsonic API (the "navidrome" server type in AudioMuse is a
 generic OpenSubsonic client since AudioMuse-AI v3.2.0).
 
-**Three capabilities, one plugin (v0.8.0):** the scheduled NaviBeat mixes
+**Three capabilities, one plugin (v1.0.0):** the scheduled NaviBeat mixes
 below, song radio powered by the same AudioMuse brain, and flow plugin
 shares. One settings form — AudioMuse URL + API token — serves all three.
-The former standalone [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
-plugin is superseded; see "Song radio" below for the migration note.
+This plugin was formerly published as
+[navibeat-audiomuse-mixes](https://github.com/ggrensteiner/navibeat-audiomuse-mixes)
+(archived); the standalone [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
+was folded in at v0.8.0 and is archived too. See "Upgrading" below.
 
 This is a GPL-3.0-or-later derivative of
 [navibeat-mixes](https://github.com/nenadjokic/navibeat-mixes) by Nenad Jokic:
@@ -78,7 +80,7 @@ stop — no wire format, no mailbox (details below).
    identities ("Daily Mix 2" is always nb1 slot `2`); singles carry
    kind = slot = family key; Wrapped's slot is the year.
 5. **Control mailbox** (NaviBeat compatibility on only): the plugin creates
-   an `NaviBeat AudioMuse Mixes (control)` playlist. NaviBeat clients write
+   an `audiomuse-aurral (control)` playlist. NaviBeat clients write
    `nb1:cmd:reroll:<slot>:<nonce>` (or `nb1:cmd:refresh`) commands into its
    description; the plugin polls every 15 minutes, regenerates, and answers
    with `nb1:res:` lines. Malformed commands are cleared, never guessed.
@@ -216,8 +218,12 @@ resolvability filter uses (`library-mbids.json`, now also carrying
 `idByMbid`). Pre-upgrade caches are re-swept once.
 
 Requires an Aurral build with the flow-source capability (upstream PR
-lklynet/aurral#2948, branch `feat/plugin-flow-sources`). On stock main the
-manifest flag is inert and the plugin behaves exactly as before.
+lklynet/aurral#2948). **Everything else works on stock Aurral today** —
+mixes, song radio, and the control mailbox all run on 3.3.x/mainline builds
+without the PR. On a stock build the manifest flag is inert (the host
+silently strips unknown keys), the flowSource handler is never called, and
+the plugin behaves exactly as before; the flow share simply stays with
+Aurral's other sources until that PR merges.
 
 ## Song radio (v0.8.0)
 
@@ -240,22 +246,47 @@ State: `mapping.json` (id -> {mbid,title,artist,album}, swept on the
 file so an interrupted sweep never replaces a good cache) and
 `similar-cache.json` in the plugin data folder.
 
-### Migrating from the standalone plugin
+### Migrating from the standalone radio plugin
 
-1. Install/enable v0.8.0 of this plugin — the settings carry over (same
+1. Install/enable this plugin — the settings carry over (same
    keys: AudioMuse URL, API token, server name).
 2. **Remove or disable the old "audiomuse" (Sonic Radio) plugin from the
    instance.** Aurral queries only ONE radio plugin — the first by id — and
-   "audiomuse" sorts before "navibeat-audiomuse-mixes", so the old folder
+   "audiomuse" sorts before "audiomuse-aurral", so the old folder
    would silently shadow the consolidated one.
 3. Radio stays native until the first sweep lands (within 15 minutes of
    enabling) — the mapping cache starts cold.
+
+### Upgrading from navibeat-audiomuse-mixes (v0.9.x and earlier)
+
+v1.0.0 renames the plugin id to `audiomuse-aurral` (repo and install folder
+with it). The rename is install-level, not data-level:
+
+1. Copy the folder as `/config/plugins/audiomuse-aurral/` and **remove the
+   old `navibeat-audiomuse-mixes` folder** — two installed copies would
+   both schedule and fight over the same playlist names.
+2. **Re-enter the settings** (plugin settings are keyed per id): AudioMuse
+   URL + token, Aurral username/password + personal API key, time zone,
+   family toggles, NaviBeat compatibility.
+3. Plugin state starts cold (new data folder): the library sweep and radio
+   mapping rebuild on the first tick (within ~15 minutes); radio stays
+   native until then.
+4. **Existing playlists are adopted, not duplicated.** The id is not part
+   of the `nb1:` wire format: NaviBeat-mode playlists match on kind+slot as
+   before, and plain-mode playlists match on the attribution line — both
+   the new one and the former `Made by NaviBeat AudioMuse Mixes · aurral`
+   line, which stays recognized as a legacy match so the rename never
+   orphans a shelf. The first tick rewrites descriptions with the new
+   attribution; selection is deterministic, so the tracks do not change.
+5. An old `NaviBeat AudioMuse Mixes (control)` playlist, if one exists, is
+   left untouched — the new control playlist (`audiomuse-aurral (control)`)
+   is created on the next NaviBeat-mode tick. Delete the old one by hand.
 
 ## Install
 
 1. Copy this folder (`manifest.json`, `index.js`, `LICENSE`, and optionally
    `tests/`) into the plugins directory Aurral scans — for the Docker
-   deployment `/config/plugins/navibeat-audiomuse-mixes/` inside the container
+   deployment `/config/plugins/audiomuse-aurral/` inside the container
    (your mapped host folder).
 2. Settings → Plugins → this plugin:
    - AudioMuse URL and API token (AudioMuse Administration → Setup Wizard →
@@ -315,7 +346,7 @@ commands, idempotency, idle pass, deleted-playlist recreation, fallback
 honesty, bad-key resilience, timezone windows, per-slot isolation, sweep
 failure fail-open, the resolvability filter, the resilient writer against
 unresolvable ids, and all extended families (default-on rule, MinMixSize
-gate, toggle-off, mailbox re-roll). Last run: **110/110** (Node v22.14.0).
+gate, toggle-off, mailbox re-roll), and rename migration (legacy attribution adopted in place). Last run: **169/169** (Node v26.12.1).
 
 ## License
 
@@ -323,4 +354,6 @@ GPL-3.0-or-later (see LICENSE). Slot model, selection rules, and the `nb1:`
 wire format adapted from [navibeat-mixes](https://github.com/nenadjokic/navibeat-mixes)
 by Nenad Jokic (GPL-3.0-or-later), with attribution in the source headers.
 
-**Companion plugin:** [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio).
+**Predecessors:** [navibeat-audiomuse-mixes](https://github.com/ggrensteiner/navibeat-audiomuse-mixes)
+and [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
+are archived; this repository is the canonical home.

@@ -1,4 +1,4 @@
-// NaviBeat AudioMuse Mixes — an Aurral plugin.
+// audiomuse-aurral — an Aurral plugin (formerly navibeat-audiomuse-mixes).
 //
 // Generates NaviBeat-compatible daily mixes from Aurral's own listening
 // history, filled with AudioMuse sonic similarity. Zero dependencies: Node
@@ -34,7 +34,7 @@
 //   surface navibeat-mixes uses, so the NaviBeat clients see ordinary
 //   playlists. Descriptions carry the published nb1 wire format:
 //     <human sentence>
-//     Made by NaviBeat AudioMuse Mixes · aurral
+//     Made by audiomuse-aurral · aurral
 //     nb1:<kind>:<slot>:<YYYY-MM-DD>:<mode>:<count>
 //   exactly six colon-separated fields, machine line last (truncation eats
 //   the tail first). The NaviBeat apps detect mixes by that line — kind
@@ -64,7 +64,7 @@ const STATE_FILE = "mixes.json";
 // error 30, "Server must upgrade") — verified in both v3.3.0 and main.
 // 1.16.1 is exactly what it advertises, so request that.
 const SUBSONIC_VERSION = "1.16.1";
-const SUBSONIC_CLIENT = "navibeat-audiomuse-mixes";
+const SUBSONIC_CLIENT = "audiomuse-aurral";
 const HISTORY_PAGE = 100; // the admin API caps a page at 100
 const HISTORY_MAX_PAGES = 30; // 3000 events per run
 const LIBRARY_MBIDS_FILE = "library-mbids.json";
@@ -93,8 +93,12 @@ const RADIO_MAPPING_PARTIAL_FILE = "mapping.partial.json";
 const RADIO_SIMILAR_FILE = "similar-cache.json";
 const SUBSONIC_TIMEOUT_MS = 15000;
 const DESCRIPTION_MAX = 255; // Navidrome's declared comment limit; stay under it
-const ATTRIBUTION = "Made by NaviBeat AudioMuse Mixes · aurral";
-const CONTROL_NAME = "NaviBeat AudioMuse Mixes (control)";
+const ATTRIBUTION = "Made by audiomuse-aurral · aurral";
+// Playlists written under the former navibeat-audiomuse-mixes identity carry
+// the old attribution line. Keep adopting them so the rename never orphans
+// or duplicates an existing shelf.
+const LEGACY_ATTRIBUTIONS = ["Made by NaviBeat AudioMuse Mixes · aurral"];
+const CONTROL_NAME = "audiomuse-aurral (control)";
 const RESULT_LINES_KEPT = 5;
 
 const TIME_SLOTS = ["morning", "afternoon", "evening", "night"];
@@ -156,7 +160,7 @@ function familyForKey(key) {
 // Warn level on purpose: the plugin host forwards console.warn/error to the
 // app logger at warn level, which reliably reaches `docker logs`; plugin
 // console.log (info) lines have proven unreliable there.
-const log = (...args) => console.warn("[navibeat-audiomuse-mixes]", ...args);
+const log = (...args) => console.warn("[audiomuse-aurral]", ...args);
 
 // ------------------------------------------------------------------ helpers
 
@@ -296,7 +300,8 @@ function makeDescription(human, meta, navibeat = true) {
 // The attribution line doubles as the identity marker for playlists written
 // while compatibility was off (no nb1 line to match on). Exact line, trimmed.
 function hasAttribution(comment) {
-  return String(comment || "").split("\n").some((line) => line.trim() === ATTRIBUTION);
+  const lines = String(comment || "").split("\n").map((line) => line.trim());
+  return lines.includes(ATTRIBUTION) || lines.some((line) => LEGACY_ATTRIBUTIONS.includes(line));
 }
 
 function parseMeta(comment) {
@@ -908,7 +913,7 @@ async function updateMixContents(settings, api, playlist, comment, desiredSongId
 
 function controlDescription() {
   return makeDescription(
-    "Commands for the NaviBeat AudioMuse Mixes plugin. NaviBeat clients write re-roll requests here.",
+    "Commands for the audiomuse-aurral plugin. NaviBeat clients write re-roll requests here.",
     { kind: "control", slot: "control", date: localDate(), mode: "control", count: 0 },
   );
 }
