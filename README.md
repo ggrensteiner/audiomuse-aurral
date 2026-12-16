@@ -217,6 +217,15 @@ enrolled) writes no marker at all. Upgrading forces one rewrite pass, so
 existing playlists carry the marker from the first tick after the update
 instead of at tomorrow's due date.
 
+The two shelves side by side — owner attribution on the cards, the marker
+prefix at the head of each description:
+
+![Playlist shelf: both Never Played playlists with owner attribution](docs/screenshots/admin-playlist-rows.png)
+
+![Family-shared marker on the global-pass playlist](docs/screenshots/admin-playlist-detail.png)
+
+![Personal marker on an enrolled member's playlist](docs/screenshots/test-playlist-detail.png)
+
 **Requirements and limits:**
 
 - The enrollment UI needs the host's action-input prompt channel (upstream
@@ -252,7 +261,12 @@ copy the API key → paste it into the prompt. Two consequences to live
 with: the host's prompt does not mask input (type where unseen), and a
 rotated key means re-enrolling (picks survive). The store stays plaintext
 because a plugin cannot reach Aurral's settings encryption — rotatable,
-revocable keys are the mitigation (see above).
+revocable keys are the mitigation (see above). The ritual, pictured —
+where the key lives, and the prompt that takes it:
+
+![Where the API key lives: Settings → Profile → API key](docs/screenshots/api-key-row.png)
+
+![The enrollment prompt: paste your API key](docs/screenshots/enroll-prompt-empty.png)
 
 **Picks are typed text, not a menu.** The manifest input schema is one text
 field — `label`, `placeholder`, `suggest` — with no selection type and no
@@ -264,7 +278,7 @@ suggestions that accumulate what you typed instead of wiping it (v1.1.1),
 the `list` keyword and the no-input **Show my picks** action to see your
 current selection (v1.1.2), and a placeholder that points at both. A real
 checkbox menu with enable-disable state is an upstream feature request —
-drafted, not filed.
+filed 2026-12-16 as lklynet/aurral#2963 (selection inputs plus prefill).
 
 **Status is quiet by design — and sometimes confusingly so.** Generation
 never announces itself in the UI. Three seams to know before you wonder:
@@ -453,6 +467,20 @@ with it). The rename is install-level, not data-level:
    compatibility off).
 4. **Enable.** The families you turned on generate on the first tick
    (schedule: 15 min) and re-check daily, plus on every control command.
+
+### Setup at a glance
+
+The plugin card in Settings → Plugins — status, action list, version:
+
+![Plugin card: status, actions, version](docs/screenshots/admin-settings-top.png)
+
+Connection and account fields — every secret stays masked:
+
+![Settings fields: AudioMuse URL, token, credentials, counts](docs/screenshots/admin-settings-fields.png)
+
+The family toggles and the NaviBeat compatibility switch:
+
+![Mix family toggles and NaviBeat compatibility](docs/screenshots/admin-settings-bottom.png)
 
 ## Known limitations
 
