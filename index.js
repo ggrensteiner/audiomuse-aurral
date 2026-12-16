@@ -60,6 +60,15 @@ import { readFile, writeFile, rename, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
 const STATE_FILE = "mixes.json";
+// Family mode (v1.1.0): per-user enrollment, playlist picks, scheduled
+// fan-out. The enrollment store and the per-user generation state live in
+// PLAINTEXT files in the dataFolder — the host encrypts plugin settings,
+// not this folder, and a plugin cannot reach the encryption key. Enrollment
+// therefore collects rotatable personal API keys only (Aurral 3.4.0+
+// resolves them on the Subsonic surface), never passwords.
+const ENROLL_FILE = "enrollments.json";
+const FAMILY_STATE_FILE = "family-state.json";
+const FAMILY_BUDGET_MS = 8 * 60 * 1000; // the host caps scheduled() at 10 min; leave margin
 // Aurral rejects any requested protocol version above 1.16.x (minor > 16 →
 // error 30, "Server must upgrade") — verified in both v3.3.0 and main.
 // 1.16.1 is exactly what it advertises, so request that.
@@ -465,18 +474,24 @@ async function subsonicCall(settings, api, method, params = {}, { timeoutMs = SU
   const base = subsonicBase(settings, api);
   const user = normalizeText(settings.subsonicUsername);
   const pass = normalizeText(settings.subsonicPassword);
+  const familyKey = normalizeText(settings.__familyAuth);
   if (!base) return { ok: false, error: "No Subsonic URL (could not derive one and none is set)" };
-  if (!user || !pass) return { ok: false, error: "Subsonic username or password is not set" };
   const url = new URL(`${base}/${method}.view`);
-  // Aurral 3.3.0 does NOT implement apiKeyAuthentication on its Subsonic
-  // surface — it rejects the apiKey parameter ("API key authentication is
-  // not supported"). Playlist writes therefore use the same username and
-  // password the NaviBeat apps pair with. Play history keeps using the
-  // personal API key (see aurralGet) — that surface does resolve per-user
-  // keys, and the plugin's built-in key maps to a system user with an empty
-  // history.
-  url.searchParams.set("u", user);
-  url.searchParams.set("p", pass);
+  // Auth is all-or-nothing on Aurral's Subsonic surface: apiKey together
+  // with u/p/t/s is error 43 ("Multiple conflicting authentication
+  // mechanisms"). Family-mode users authenticate with their personal API
+  // key — Aurral 3.4.0+ resolves it (apiKeyAuthentication); 3.3.0 rejects
+  // the parameter, which is why enrollment validates a key against this
+  // surface before storing it. The legacy single-account path keeps
+  // username/password (what the NaviBeat apps pair with); play history
+  // uses X-Api-Key on both paths.
+  if (familyKey) {
+    url.searchParams.set("apiKey", familyKey);
+  } else {
+    if (!user || !pass) return { ok: false, error: "Subsonic username or password is not set" };
+    url.searchParams.set("u", user);
+    url.searchParams.set("p", pass);
+  }
   url.searchParams.set("v", SUBSONIC_VERSION);
   url.searchParams.set("c", SUBSONIC_CLIENT);
   url.searchParams.set("f", "json");
@@ -907,6 +922,152 @@ async function updateMixContents(settings, api, playlist, comment, desiredSongId
     if (res.excluded) log(`mix refresh: ${res.excluded} track(s) not resolvable in the library, excluded`);
   }
   return { ok: true };
+}
+
+// --------------------------------------------------------- family mode (v1.1.0)
+//
+// Per-user enrollment: each user clicks an action on the Playlists page,
+// types their personal API key (Settings -> Profile), and the host hands
+// the handler the CLICKING user's verified identity — stored data binds to
+// that id, never to anything self-typed. The key is validated against both
+// surfaces it must work on (play history via X-Api-Key, playlist writes via
+// Subsonic apiKey auth) before it is stored. Per-user playlist picks
+// ("Choose my playlists") override the global toggles for that user; no
+// picks means the global toggles apply.
+//
+// Storage is plaintext out of necessity — see the ENROLL_FILE comment.
+
+const FAMILY_TOKENS = [
+  "morning", "afternoon", "evening", "night", "rediscover",
+  "onrepeat", "essentials", "discovery", "loved", "newmusic",
+  "neverplayed", "wrapped", "dailymix", "artistradio", "genreradio",
+];
+const TOKEN_TOGGLES = {
+  morning: "enableMorning", afternoon: "enableAfternoon", evening: "enableEvening",
+  night: "enableNight", rediscover: "enableRediscover", onrepeat: "enableOnRepeat",
+  essentials: "enableEssentials", discovery: "enableDiscovery", loved: "enableLoved",
+  newmusic: "enableNewMusic", neverplayed: "enableNeverPlayed", wrapped: "enableWrapped",
+  dailymix: "enableDailyMix", artistradio: "enableArtistRadio", genreradio: "enableGenreRadio",
+};
+
+// The host-verified clicking user, or null when the call carries none.
+function clickUser(input) {
+  const user = input && input.user;
+  if (!user || typeof user.id !== "number" || user.id <= 0) return null;
+  return user;
+}
+
+async function loadEnrollments(dataFolder) {
+  await mkdir(dataFolder, { recursive: true });
+  let store = await readJson(path.join(dataFolder, ENROLL_FILE), null);
+  if (!store || typeof store !== "object" || Array.isArray(store)) store = {};
+  if (!store.users || typeof store.users !== "object" || Array.isArray(store.users)) store.users = {};
+  return store;
+}
+
+async function saveEnrollments(dataFolder, store) {
+  const file = path.join(dataFolder, ENROLL_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  store.updatedAt = Date.now();
+  await writeFile(tmp, JSON.stringify(store, null, 1));
+  await rename(tmp, file);
+}
+
+function freshFamilyState() {
+  return { slots: {}, control: {} };
+}
+
+async function loadFamilyState(dataFolder) {
+  await mkdir(dataFolder, { recursive: true });
+  let state = await readJson(path.join(dataFolder, FAMILY_STATE_FILE), null);
+  if (!state || typeof state !== "object" || Array.isArray(state)) state = {};
+  if (!state.users || typeof state.users !== "object" || Array.isArray(state.users)) state.users = {};
+  for (const [id, uState] of Object.entries(state.users)) {
+    if (!uState || typeof uState !== "object" || Array.isArray(uState)) {
+      state.users[id] = freshFamilyState();
+      continue;
+    }
+    if (!uState.slots || typeof uState.slots !== "object") uState.slots = {};
+    if (!uState.control || typeof uState.control !== "object") uState.control = {};
+  }
+  return state;
+}
+
+async function saveFamilyState(dataFolder, familyState) {
+  const file = path.join(dataFolder, FAMILY_STATE_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  familyState.updatedAt = Date.now();
+  await writeFile(tmp, JSON.stringify(familyState, null, 1));
+  await rename(tmp, file);
+}
+
+// "Morning, dailymix loved; ALL" -> tokens + unknown report. all/none are
+// keywords; anything else must match a family token exactly (case-
+// insensitive). Deduped, first-appearance order kept. "none" clears.
+function parseFamilySelection(text) {
+  const tokens = [];
+  const unknown = [];
+  let all = false;
+  for (const part of normalizeText(text).split(/[,;\s]+/)) {
+    if (!part) continue;
+    const lower = part.toLowerCase();
+    if (lower === "all") { all = true; continue; }
+    if (lower === "none") { tokens.length = 0; unknown.length = 0; continue; }
+    if (!FAMILY_TOKENS.includes(lower)) {
+      if (!unknown.includes(lower)) unknown.push(lower);
+      continue;
+    }
+    if (!tokens.includes(lower)) tokens.push(lower);
+  }
+  if (all) return { tokens: [...FAMILY_TOKENS], unknown, all: true };
+  return { tokens, unknown, all: false };
+}
+
+// The per-user settings clone: enrolled credentials + (when the user picked
+// families) toggles rewritten to exactly the picked set. enabledSlots() and
+// allSlotKeys() then read the user's selection as if it were the global
+// config — the generation core needs no per-user branch.
+function familySettings(settings, rec) {
+  const enrolled = normalizeText(rec.credential);
+  const clone = { ...settings, subsonicUsername: normalizeText(rec.username) };
+  clone.__familyAuth = enrolled;
+  clone["aurralApiKey"] = enrolled;
+  if (Array.isArray(rec.families)) {
+    const picked = new Set(rec.families);
+    for (const [token, toggle] of Object.entries(TOKEN_TOGGLES)) clone[toggle] = picked.has(token);
+  }
+  return clone;
+}
+
+// One enrolled user's full tick: auth probe, mailbox (re-roll commands),
+// then the due-slot pass. Throws on hard failure — the scheduled loop
+// catches, records lastError, and moves to the next user.
+async function runFamilyUser(baseSettings, api, dataFolder, familyState, userId, rec, navibeat) {
+  const settings = familySettings(baseSettings, rec);
+  const username = normalizeText(rec.username);
+  // Auth probe: a rotated or revoked key must fail HERE, loudly, even on a
+  // same-day re-run where generateDue's cheap pass would otherwise find
+  // today's playlists and do nothing. One extra getPlaylists per user per
+  // tick; the alternative is a stale key discovered a day late.
+  const probe = await subsonicCall(settings, api, "getPlaylists", {}, { timeoutMs: 8000 });
+  if (!probe.ok) throw new Error(probe.error || "Subsonic auth probe failed");
+  let uState = familyState.users[userId];
+  if (!uState) uState = familyState.users[userId] = freshFamilyState();
+  const uModeChanged = uState.navibeatMode !== navibeat;
+  if (navibeat) {
+    try {
+      const control = await ensureControl(settings, api, uState, username);
+      if (control.ok && control.playlist) {
+        await pollMailbox(settings, api, control.playlist, async (slots) => {
+          await generateDue(settings, api, uState, username, { forceSlots: slots, force: true, dataFolder });
+        });
+      }
+    } catch (error) {
+      log(`family ${username}: mailbox pass failed: ${String((error && error.message) || error)}`);
+    }
+  }
+  await generateDue(settings, api, uState, username, { force: uModeChanged, dataFolder });
+  uState.navibeatMode = navibeat;
 }
 
 // ---------------------------------------------------------- control mailbox
@@ -2071,12 +2232,27 @@ export default {
       dryLine = " No cached track has a recording MBID yet; radio leans on title/artist matching.";
     }
 
+    const enrollStore = await loadEnrollments(dataFolder);
+    const enrolledList = Object.values(enrollStore.users || {});
+    let familyLine = "";
+    if (enrolledList.length) {
+      const withPicks = enrolledList.filter((rec) => Array.isArray(rec && rec.families)).length;
+      familyLine = ` Family: ${enrolledList.length} enrolled (${withPicks} with own picks).`;
+      const errored = enrolledList.filter((rec) => rec && rec.lastError && rec.lastError.message);
+      if (errored.length) familyLine += ` Last-run errors: ${errored.length}.`;
+      const globalKey = normalizeKey(username);
+      if (enrolledList.some((rec) => rec && normalizeKey(rec.username) === globalKey)) {
+        familyLine += " Configured account is enrolled; the global pass stays idle.";
+      }
+    }
+
     const parts = [
       [1, notYet.length
         ? ` Slots: ${generatedCount}/${slotKeys.length} generated; not yet: ${notYetText}.`
         : ` Slots: ${generatedCount}/${slotKeys.length} generated.`],
       [1, state.lastError ? ` Last slot error${state.lastError.at ? ` (${agoText(Date.now() - state.lastError.at)} ago)` : ""}: ${state.lastError.slot}: ${truncateText(state.lastError.message, 80)}.` : ""],
       [1, filterLine],
+      [2, familyLine],
       [2, !navibeatOn(settings)
         ? " NaviBeat compatibility off: ordinary Aurral playlists, no control mailbox."
         : (state.control && state.control.playlistId ? " Control playlist exists (NaviBeat re-roll works)." : "")],
@@ -2119,30 +2295,75 @@ export default {
       log(`NaviBeat compatibility ${state.navibeatMode ? "on" : "off"} -> ${navibeat ? "on" : "off"}: rewriting today's playlists to match`);
     }
 
-    // Mailbox first (NaviBeat compatibility on only): a re-roll command
-    // forces regeneration, and the same-day check below then sees today's
-    // date and skips. Plain mode never creates or polls the control list.
-    if (navibeat) {
-      try {
-        const control = await ensureControl(settings, api, state, username);
-        if (control.ok && control.playlist) {
-          await pollMailbox(settings, api, control.playlist, async (slots) => {
-            await generateDue(settings, api, state, username, { forceSlots: slots, force: true, dataFolder });
-            await saveState(dataFolder, state);
-          });
+    // Family mode: when users have enrolled, each gets their own pass —
+    // credentials, playlist picks, mailbox, and generation state per user.
+    // The global pass below runs only when the configured account is NOT
+    // among the enrolled (its mixes would otherwise be written twice).
+    const enrollStore = await loadEnrollments(dataFolder);
+    const familyState = await loadFamilyState(dataFolder);
+    const enrolled = Object.entries(enrollStore.users).sort(([idA, recA], [idB, recB]) => {
+      const numA = Number(idA);
+      const numB = Number(idB);
+      if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) return numA - numB;
+      return normalizeText(recA && recA.username).localeCompare(normalizeText(recB && recB.username));
+    });
+    let coveredGlobal = false;
+    if (enrolled.length) {
+      const globalKey = normalizeKey(username);
+      const tickStart = Date.now();
+      for (let i = 0; i < enrolled.length; i += 1) {
+        const [userId, rec] = enrolled[i];
+        if (!rec || !normalizeText(rec.credential) || !normalizeText(rec.username)) {
+          log(`family: enrollment ${userId} is incomplete; skipped`);
+          continue;
         }
-      } catch (error) {
-        log(`mailbox pass failed: ${String((error && error.message) || error)}`);
+        if (Date.now() - tickStart > FAMILY_BUDGET_MS) {
+          log(`family: run budget reached; ${enrolled.length - i} user(s) deferred to the next tick`);
+          break;
+        }
+        if (globalKey && normalizeKey(rec.username) === globalKey) coveredGlobal = true;
+        try {
+          await runFamilyUser(settings, api, dataFolder, familyState, userId, rec, navibeat);
+          rec.lastError = null;
+          rec.lastRunAt = Date.now();
+        } catch (error) {
+          const message = String((error && error.message) || error);
+          log(`family ${rec.username}: pass failed: ${message}`);
+          rec.lastError = { message, at: Date.now() };
+        }
+        await saveFamilyState(dataFolder, familyState);
+        await saveEnrollments(dataFolder, enrollStore);
       }
     }
 
-    try {
-      await generateDue(settings, api, state, username, { force: modeChanged, dataFolder });
-      // Record only on success: a failed pass leaves the mode unrecorded so
-      // the next tick retries the forced rewrite instead of sleeping till tomorrow.
-      state.navibeatMode = navibeat;
-    } catch (error) {
-      log(`generation pass failed: ${String((error && error.message) || error)}`);
+    if (coveredGlobal) {
+      log("family: the configured account is enrolled — the global pass stays idle (no duplicate generation)");
+    } else {
+      // Mailbox first (NaviBeat compatibility on only): a re-roll command
+      // forces regeneration, and the same-day check below then sees today's
+      // date and skips. Plain mode never creates or polls the control list.
+      if (navibeat) {
+        try {
+          const control = await ensureControl(settings, api, state, username);
+          if (control.ok && control.playlist) {
+            await pollMailbox(settings, api, control.playlist, async (slots) => {
+              await generateDue(settings, api, state, username, { forceSlots: slots, force: true, dataFolder });
+              await saveState(dataFolder, state);
+            });
+          }
+        } catch (error) {
+          log(`mailbox pass failed: ${String((error && error.message) || error)}`);
+        }
+      }
+
+      try {
+        await generateDue(settings, api, state, username, { force: modeChanged, dataFolder });
+        // Record only on success: a failed pass leaves the mode unrecorded so
+        // the next tick retries the forced rewrite instead of sleeping till tomorrow.
+        state.navibeatMode = navibeat;
+      } catch (error) {
+        log(`generation pass failed: ${String((error && error.message) || error)}`);
+      }
     }
     // Radio maintenance (consolidated capability): keep the mapping cache
     // fresh so radio calls hit warm maps. Never thrown — a stale cache only
@@ -2153,5 +2374,136 @@ export default {
       log(`radio maintenance failed: ${String((error && error.message) || error)}`);
     }
     await saveState(dataFolder, state);
+  },
+
+  // ------------------------------------------------------------ family mode
+  //
+  // Enrollment runs where the user already is: the Playlists page's Create
+  // playlist menu (target "playlists"). Every click carries the host-verified
+  // user — stored data binds to that id, never to anything self-typed. The
+  // key prompt deliberately has NO suggest handler: suggestions would
+  // round-trip typed text (the API key) to the plugin on every debounce;
+  // family names are not sensitive, so "choosePlaylists" suggests.
+  //
+  // These actions need the host's action-input prompt channel (Aurral main
+  // #2777, released after 3.4.0). On hosts without it the manifest's input
+  // fields are stripped and a click runs the handler without typed text —
+  // every handler answers that case with instructions instead of failing.
+  actions: {
+    async enroll(input) {
+      try {
+        const user = clickUser(input);
+        const { settings = {}, api, dataFolder } = input || {};
+        if (!user) {
+          return { message: "Enrollment must be run by the user it enrolls — click it from your own account." };
+        }
+        if (!api || !api.url) return { message: "No Aurral API access — enrollment cannot run here." };
+        const typedKey = normalizeText(input && input.input);
+        if (!typedKey) {
+          return { message: "No key entered. Your API key lives in Aurral Settings -> Profile (the API key row; rotate it there). Paste it here and run again." };
+        }
+        const username = normalizeText(user.username) || `user-${user.id}`;
+        const hist = await aurralGet(api, "/play-events", { limit: 1, offset: 0 }, typedKey);
+        if (!hist.ok) {
+          return { message: `Key rejected for play history (${hist.error}). Copy it again from Settings -> Profile; rotate it there if in doubt.` };
+        }
+        const probeSettings = { ...settings, subsonicUsername: username };
+        probeSettings.__familyAuth = typedKey;
+        const sub = await subsonicCall(probeSettings, api, "getPlaylists", {}, { timeoutMs: 8000 });
+        if (!sub.ok) {
+          return { message: `Key works for history but Subsonic rejected it (${sub.error}). Playlist writes need Aurral 3.4.0+ (apiKeyAuthentication) — on older servers family enrollment cannot write.` };
+        }
+        const store = await loadEnrollments(dataFolder);
+        const id = String(user.id);
+        const prev = store.users[id];
+        const now = Date.now();
+        const prevEnrolled = prev && Number(prev.enrolledAt) > 0 ? prev.enrolledAt : now;
+        const prevFamilies = prev && Array.isArray(prev.families) ? prev.families : null;
+        const rec = {
+          username,
+          enrolledAt: prevEnrolled,
+          updatedAt: now,
+          families: prevFamilies,
+          lastError: null,
+          lastRunAt: null,
+        };
+        rec.credential = typedKey;
+        store.users[id] = rec;
+        await saveEnrollments(dataFolder, store);
+        const pickNote = Array.isArray(prevFamilies)
+          ? ` Your picks stand: ${prevFamilies.length ? prevFamilies.join(", ") : "none"}.`
+          : ` Playlists follow the global toggles until you run "Choose my playlists".`;
+        const amNote = !normalizeText(settings.audioMuseUrl) || !normalizeText(settings.apiToken)
+          ? " Note: AudioMuse URL/token not set — generation stays idle until they are."
+          : "";
+        return { message: truncateText(`Enrolled as ${username}. Key validated (play history + Subsonic).${pickNote}${amNote}`, 495) };
+      } catch (error) {
+        return { message: `Enrollment failed: ${truncateText(String((error && error.message) || error), 300)}` };
+      }
+    },
+
+    async choosePlaylists(input) {
+      try {
+        const user = clickUser(input);
+        const { dataFolder } = input || {};
+        if (!user) return { message: "Run this from your own account — the pick is stored against whoever clicks." };
+        const store = await loadEnrollments(dataFolder);
+        const id = String(user.id);
+        const rec = store.users[id];
+        if (!rec) {
+          return { message: "You are not enrolled yet. Run \"Enroll my mixes\" first (Playlists page -> Create playlist menu)." };
+        }
+        const typed = normalizeText(input && input.input);
+        if (!typed) {
+          return { message: truncateText(`Type the families you want — e.g. morning, dailymix, loved — or the keywords all / none. Available: ${FAMILY_TOKENS.join(", ")}.`, 495) };
+        }
+        const { tokens, unknown } = parseFamilySelection(typed);
+        rec.families = tokens;
+        rec.updatedAt = Date.now();
+        await saveEnrollments(dataFolder, store);
+        let message = `Saved for ${normalizeText(rec.username) || id}: ${tokens.length ? tokens.join(", ") : "none"}.`;
+        if (unknown.length) message += ` Ignored unknown: ${unknown.join(", ")}.`;
+        message += tokens.length
+          ? " Your next scheduled run generates exactly these."
+          : " Nothing will generate for you until you pick families.";
+        if (rec.lastError && rec.lastError.message) {
+          message += ` Last run error: ${truncateText(rec.lastError.message, 100)}.`;
+        }
+        return { message: truncateText(message, 495) };
+      } catch (error) {
+        return { message: `Could not save picks: ${truncateText(String((error && error.message) || error), 300)}` };
+      }
+    },
+
+    async unenroll(input) {
+      try {
+        const user = clickUser(input);
+        const { dataFolder } = input || {};
+        if (!user) return { message: "Run this from your own account." };
+        const store = await loadEnrollments(dataFolder);
+        const id = String(user.id);
+        const rec = store.users[id];
+        if (!rec) return { message: "You are not enrolled — nothing to remove." };
+        const typed = normalizeText(input && input.input);
+        if (typed.toUpperCase() !== "REMOVE") {
+          return { message: "Type REMOVE (exactly, in caps) to confirm. Your playlists stay either way — removal only stops generation for you." };
+        }
+        const username = normalizeText(rec.username) || id;
+        delete store.users[id];
+        await saveEnrollments(dataFolder, store);
+        return { message: `Removed your enrollment, ${username}. Your playlists stay; generation for you stops. Re-enroll anytime — your key works again immediately.` };
+      } catch (error) {
+        return { message: `Removal failed: ${truncateText(String((error && error.message) || error), 300)}` };
+      }
+    },
+  },
+
+  suggest: {
+    // Family names only — the key prompt has no suggest by design (see above).
+    choosePlaylists(input) {
+      const q = normalizeText(input && input.query).toLowerCase();
+      const matches = q ? FAMILY_TOKENS.filter((t) => t.includes(q)) : FAMILY_TOKENS;
+      return (matches.length ? matches : FAMILY_TOKENS).slice(0, 15);
+    },
   },
 };

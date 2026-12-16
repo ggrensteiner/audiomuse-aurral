@@ -1,12 +1,13 @@
 {
   "id": "audiomuse-aurral",
   "name": "AudioMuse for Aurral",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
-  "description": "NaviBeat-compatible daily mixes from Aurral listening history, filled with AudioMuse sonic similarity. Song radio picks sonically similar tracks; flows' plugin share gets one track each from AudioMuse-similar artists. One AudioMuse config serves all three. Single-user by design.",
+  "description": "NaviBeat-compatible daily mixes from Aurral listening history, filled with AudioMuse sonic similarity. Song radio picks sonically similar tracks; flows' plugin share gets one track each from AudioMuse-similar artists. One AudioMuse config serves all three. Family mode: per-user key enrollment.",
   "uses": [
     "Your AudioMuse server",
-    "Your Aurral account (login + API key)"
+    "Your Aurral account (login + API key)",
+    "Family mode: each enrolled user's Aurral API key"
   ],
   "settings": [
     {
@@ -34,7 +35,7 @@
       "label": "Aurral username",
       "type": "text",
       "required": true,
-      "help": "Your Aurral login username — the account the NaviBeat apps pair with. Playlist writes go through Aurral's Subsonic API, which on Aurral 3.3.0 accepts username/password only (it rejects API-key auth there)."
+      "help": "Your Aurral login username — the account the NaviBeat apps pair with. Playlist writes go through Aurral's Subsonic API with username/password; Aurral 3.4.0+ also accepts API-key auth, which family-mode users enroll with instead."
     },
     {
       "key": "subsonicPassword",
@@ -48,7 +49,7 @@
       "label": "Aurral API key (your account)",
       "type": "password",
       "required": true,
-      "help": "Your own Aurral account API key — Aurral web: Settings, the API key row (rotate it there). Used ONLY to read your play history, which is scoped to the key's user. The plugin's built-in key maps to a system user with an empty history."
+      "help": "Your own Aurral account API key — Aurral web: Settings, the API key row (rotate it there). Used ONLY to read your play history, which is scoped to the key's user (the plugin's built-in key maps to an empty system user). Family-mode users enroll their own key from the Playlists page."
     },
     {
       "key": "timeZone",
@@ -195,7 +196,36 @@
     }
   ],
   "test": true,
-  "actions": [],
+  "actions": [
+    {
+      "id": "enroll",
+      "label": "Enroll my mixes",
+      "target": "playlists",
+      "input": {
+        "label": "Your API key",
+        "placeholder": "Settings > Profile > API key"
+      }
+    },
+    {
+      "id": "choosePlaylists",
+      "label": "Choose my playlists",
+      "target": "playlists",
+      "input": {
+        "label": "Which mixes do you want?",
+        "placeholder": "e.g. morning, dailymix, loved — or all / none",
+        "suggest": true
+      }
+    },
+    {
+      "id": "unenroll",
+      "label": "Remove my enrollment",
+      "target": "playlists",
+      "input": {
+        "label": "Type REMOVE to confirm",
+        "placeholder": "REMOVE"
+      }
+    }
+  ],
   "events": [],
   "downloadSource": null,
   "importList": null,

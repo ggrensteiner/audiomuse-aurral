@@ -8,14 +8,19 @@
 // skips, control mailbox (reroll / refresh / malformed / unknown-slot),
 // fallback mode with too little history, deleted-playlist recreation, bad API
 // key failing gracefully, test() reporting, and the NaviBeat-compatibility
-// toggle (plain mode, mailbox off, toggling back on without duplicates).
+// toggle (plain mode, mailbox off, toggling back on without duplicates),
+// and family mode (runs 20-25): enrollment actions, per-user playlist picks,
+// scheduled fan-out with per-user state and auth, key rotation, covered-global
+// idling, unenroll.
 //
-// Auth model under test (Aurral 3.3.0 reality): Subsonic calls authenticate
-// with username/password — 3.3.0 rejects the OpenSubsonic apiKey parameter
-// ("API key authentication is not supported") — while play-events use the
-// user's OWN personal API key via X-Api-Key. The stubs reject the plugin's
-// admin key for play-events on purpose: in production that key resolves to a
-// synthetic system user (id -1) with an empty history.
+// Auth model under test: runs 1-19 the Aurral 3.3.0 reality — Subsonic calls
+// authenticate with username/password (3.3.0 rejects the OpenSubsonic apiKey
+// parameter); runs 20+ the Aurral 3.4.0+ surface — enrolled users authenticate
+// Subsonic with their personal apiKey (mixed with u/p/t/s it is error 43, as
+// on the real host). Play history uses the user's OWN personal API key via
+// X-Api-Key on every path. The stubs reject the plugin's admin key for
+// play-events on purpose: in production that key resolves to a synthetic
+// system user (id -1) with an empty history.
 //
 // NOTE: fixture secrets are built from char codes on purpose — this repo's
 // file-write pipeline rewrites literal secret-looking strings to "***".
@@ -30,6 +35,12 @@ const USERKEY = [117, 115, 101, 114, 45, 107, 101, 121].map((c) => String.fromCh
 const BADKEY = [98, 97, 100, 45, 117, 115, 101, 114].map((c) => String.fromCharCode(c)).join("");
 const PASS = [102, 105, 120, 112, 97, 115, 115].map((c) => String.fromCharCode(c)).join("");
 const OWNER = "mixuser"; // the configured Subsonic username = playlist owner
+// Family-mode fixtures (runs 20+): enrolled users' personal API keys, built
+// from char codes like every other fixture secret.
+const ALICEAUTH = [97, 108, 105, 99, 101, 45, 97, 117, 116, 104].map((c) => String.fromCharCode(c)).join("");
+const BOBAUTH = [98, 111, 98, 45, 97, 117, 116, 104].map((c) => String.fromCharCode(c)).join("");
+const CAROLAUTH = [99, 97, 114, 111, 108, 45, 97, 117, 116, 104].map((c) => String.fromCharCode(c)).join("");
+const ROTATEDAUTH = [97, 108, 105, 99, 101, 45, 97, 117, 116, 104, 50].map((c) => String.fromCharCode(c)).join("");
 let failCreateName = ""; // run 9: fail createplaylist for this exact name
 let sweepOmit = ""; // run 10: omit this MBID from the library sweep
 let sweepFail = false; // run 11: make the library sweep endpoint fail
@@ -210,6 +221,13 @@ const api = { url: "http://aurral.test/api", key: "plugin-admin-key" };
 
 const subStore = { playlists: [], seq: 0 };
 const calls = [];
+// Family-mode stub state (runs 20+): enrolled keys -> owners, a rotation
+// rejection set, and per-call auth records for the family assertions.
+const familyKeyOwner = new Map([[ALICEAUTH, "alice"], [BOBAUTH, "bob"], [CAROLAUTH, "carol"]]);
+const rejectKeys = new Set();
+const subsonicAuthSeen = [];
+const historyKeysSeen = [];
+let currentOwner = OWNER;
 const subFind = (id) => subStore.playlists.find((p) => p.id === id);
 const countCalls = (method) => calls.filter((c) => c.method === method).length;
 const countAdmin = (pathname) => calls.filter((c) => c.method === `admin:${pathname}`).length;
@@ -247,9 +265,25 @@ function subsonicHandler(u, init) {
   if (!(vParts[0] === 1 && (vParts[1] || 0) <= 16)) {
     return subErr(30, "Incompatible Subsonic REST protocol version. Server must upgrade.");
   }
-  // Aurral 3.3.0 Subsonic surface: username/password only — it rejects the
-  // apiKey parameter, so the plugin never sends one here.
-  if (q.get("u") !== OWNER || q.get("p") !== PASS) return subErr(40, "Wrong username or password");
+  // Auth. Runs 1-19 exercise the legacy u/p path (Aurral 3.3.0 reality: it
+  // rejects the apiKey parameter). Runs 20+ exercise the Aurral 3.4.0+
+  // surface: apiKey authenticates alone, mixing it with u/p/t/s is error 43
+  // (the host's validateAuthParams), and an unknown or rotated-rejected key
+  // is error 40. currentOwner drives createplaylist ownership so per-user
+  // writes land under the enrolled user; subsonicAuthSeen records the mode.
+  const apiKey = q.get("apiKey");
+  if (apiKey !== null) {
+    if (q.has("u") || q.has("p") || q.has("t") || q.has("s")) {
+      return subErr(43, "Multiple conflicting authentication mechanisms provided");
+    }
+    if (rejectKeys.has(apiKey) || !familyKeyOwner.has(apiKey)) return subErr(40, "Wrong username or password");
+    currentOwner = familyKeyOwner.get(apiKey);
+    subsonicAuthSeen.push({ method, mode: "apikey", auth: apiKey });
+  } else {
+    if (q.get("u") !== OWNER || q.get("p") !== PASS) return subErr(40, "Wrong username or password");
+    currentOwner = OWNER;
+    subsonicAuthSeen.push({ method, mode: "u/p", auth: q.get("u") });
+  }
   switch (method) {
     case "getplaylists":
       return subOk({
@@ -277,7 +311,7 @@ function subsonicHandler(u, init) {
       const songIds = q.getAll("songId");
       // Aurral resolves all ids or none: one unresolvable id sinks the call.
       if (songIds.some((s) => s.includes("ghost"))) return subErr(70, "Requested data was not found");
-      const p = { id: `pl-${++subStore.seq}`, name, owner: OWNER, comment: "", songIds: [...songIds] };
+      const p = { id: `pl-${++subStore.seq}`, name, owner: currentOwner, comment: "", songIds: [...songIds] };
       subStore.playlists.push(p);
       return subOk({ playlist: { id: p.id, name: p.name, owner: p.owner, songCount: p.songIds.length } });
     }
@@ -459,7 +493,10 @@ function adminHandler(u, init) {
   // Play history belongs to the API key's user. The plugin must send the
   // user's own key; the plugin-admin key would resolve to a synthetic system
   // user with no history, so it is rejected here exactly like a wrong user.
-  if (key !== USERKEY) return json(401, { error: "bad key" });
+  // Runs 20+ add the enrolled users' keys (familyKeyOwner) to the accepted
+  // set; historyKeysSeen records every key that reached play history.
+  historyKeysSeen.push(key);
+  if (key !== USERKEY && !familyKeyOwner.has(key)) return json(401, { error: "bad key" });
   if (u.pathname === "/api/play-events") {
     if (radioMode) return json(200, { events: [] }); // run 17: keep generation out of the radio checks
     const limit = Math.min(100, Math.max(1, Number(u.searchParams.get("limit")) || 50));
@@ -1144,6 +1181,167 @@ try {
     check("run19: plain mode respected (no nb1 line)",
       evenings19.length === 1 && !evenings19[0].comment.includes("nb1:"));
   }
+
+  // ---------------------------------------------------------- family runs
+  // Runs 20-25: family mode (v1.1.0). The subsonic stub now emulates the
+  // Aurral 3.4.0+ apiKey surface for enrolled users, and the admin stub
+  // accepts their keys for play history.
+
+  console.log("\n== run 20: family enrollment (action handlers) ==");
+  const dataFolder20 = path.join(tmpRoot, "data20");
+  const settings20 = { ...settings };
+  const alice = { id: 76, username: "alice", role: "user" };
+  const bob = { id: 77, username: "bob", role: "user" };
+  const carol = { id: 78, username: "carol", role: "user" };
+  const act = (name, input) => plugin.actions[name](input);
+  const enrollFile20 = path.join(dataFolder20, "enrollments.json");
+  const readStore20 = async () => {
+    try { return JSON.parse(await readFile(enrollFile20, "utf8")); } catch { return { users: {} }; }
+  };
+
+  const noUser = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, input: ALICEAUTH });
+  check("run20: enroll without a user refuses", /user it enrolls/i.test(noUser.message), noUser.message);
+  const noApi = await act("enroll", { settings: settings20, api: undefined, dataFolder: dataFolder20, user: alice, input: ALICEAUTH });
+  check("run20: enroll without API access refuses", /API access/i.test(noApi.message), noApi.message);
+  const emptyKey = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: "   " });
+  check("run20: empty key asks for the key", /API key/i.test(emptyKey.message), emptyKey.message);
+  const badKey = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: BADKEY });
+  check("run20: unknown key rejected", /rejected/i.test(badKey.message), badKey.message);
+  let store20 = await readStore20();
+  check("run20: failed enrollments store nothing", Object.keys(store20.users).length === 0);
+  const goodEnroll = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: ALICEAUTH });
+  check("run20: alice enrolled", /Enrolled as alice/.test(goodEnroll.message), goodEnroll.message);
+  check("run20: enroll message under 500", goodEnroll.message.length <= 500);
+  check("run20: global-toggle note in message", /global toggles/i.test(goodEnroll.message), goodEnroll.message);
+  store20 = await readStore20();
+  check("run20: store keyed by user id", store20.users["76"] && store20.users["76"].username === "alice", JSON.stringify(Object.keys(store20.users)));
+  check("run20: credential stored, families null until picked", store20.users["76"].credential === ALICEAUTH && store20.users["76"].families === null);
+
+  console.log("\n== run 21: playlist picks + suggest ==");
+  const pickNoEnroll = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: carol, input: "morning" });
+  check("run21: picks before enroll say enroll first", /not enrolled/i.test(pickNoEnroll.message), pickNoEnroll.message);
+  const carolEnroll = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, user: carol, input: CAROLAUTH });
+  check("run21: carol enrolled", /Enrolled as carol/.test(carolEnroll.message), carolEnroll.message);
+  const emptyPick = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: carol, input: "" });
+  check("run21: empty pick text lists the families", /Available: morning/.test(emptyPick.message) && emptyPick.message.length <= 500, emptyPick.message);
+  const carolNone = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: carol, input: "none" });
+  check("run21: none saves empty picks", /Saved for carol: none/.test(carolNone.message) && /Nothing will generate/i.test(carolNone.message), carolNone.message);
+  const alicePick = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: "Morning, DAILYMIX, loved, bogus" });
+  check("run21: picks parsed case-insensitively", /morning, dailymix, loved/.test(alicePick.message), alicePick.message);
+  check("run21: unknown token reported", /bogus/.test(alicePick.message), alicePick.message);
+  const sugDai = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "dai" });
+  check("run21: suggest filters tokens", Array.isArray(sugDai) && sugDai.length === 1 && sugDai[0] === "dailymix", JSON.stringify(sugDai));
+  const sugRadio = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "radio" });
+  check("run21: suggest matches substring", Array.isArray(sugRadio) && sugRadio.join(",") === "artistradio,genreradio", JSON.stringify(sugRadio));
+  const sugNone = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "zzz" });
+  check("run21: suggest falls back to all tokens", Array.isArray(sugNone) && sugNone.length === 15, JSON.stringify(sugNone && sugNone.length));
+  store20 = await readStore20();
+  check("run21: picks persisted", JSON.stringify(store20.users["76"].families) === JSON.stringify(["morning", "dailymix", "loved"]), JSON.stringify(store20.users["76"].families));
+  check("run21: carol picks none persisted", Array.isArray(store20.users["78"].families) && store20.users["78"].families.length === 0);
+
+  console.log("\n== run 22: scheduled fan-out (picks vs global toggles vs none) ==");
+  const bobEnroll = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, user: bob, input: BOBAUTH });
+  check("run22: bob enrolled (families stay null)", /Enrolled as bob/.test(bobEnroll.message), bobEnroll.message);
+  const CONTROL = "audiomuse-aurral (control)";
+  const familyMixNames = (owner) => subStore.playlists
+    .filter((p) => p.owner === owner && p.name !== CONTROL && (p.comment || "").includes("nb1:"))
+    .map((p) => p.name).sort();
+  const histMark22 = historyKeysSeen.length;
+  capture();
+  await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
+  uncapture();
+  const aliceMixes = familyMixNames("alice");
+  check("run22: alice got her Morning mix", aliceMixes.includes("Morning"), JSON.stringify(aliceMixes));
+  check("run22: alice did NOT get unselected slots", !aliceMixes.includes("Afternoon") && !aliceMixes.includes("Evening") && !aliceMixes.includes("Night"), JSON.stringify(aliceMixes));
+  check("run22: alice's mixes stay inside her picks", aliceMixes.every((n) => ["Morning", "Daily Mix 1", "Daily Mix 2", "Daily Mix 3", "Loved Songs"].includes(n)), JSON.stringify(aliceMixes));
+  const bobMixes = familyMixNames("bob");
+  check("run22: bob follows the global toggles (5 core mixes)", JSON.stringify(bobMixes) === JSON.stringify(["Afternoon", "Evening", "Morning", "Night", "Rediscover"]), JSON.stringify(bobMixes));
+  check("run22: carol (none) got no mixes", familyMixNames("carol").length === 0, JSON.stringify(familyMixNames("carol")));
+  const controlOwners = ["alice", "bob", "carol"].map((o) => subStore.playlists.filter((p) => p.name === CONTROL && p.owner === o).length);
+  check("run22: per-user control playlists (mailbox)", controlOwners.every((n) => n === 1), JSON.stringify(controlOwners));
+  check("run22: family writes authenticated with apiKey", subsonicAuthSeen.some((c) => c.mode === "apikey"));
+  check("run22: legacy pass still u/p", subsonicAuthSeen.some((c) => c.mode === "u/p"));
+  const hist22 = historyKeysSeen.slice(histMark22);
+  check("run22: alice+bob keys read history during the tick", hist22.includes(ALICEAUTH) && hist22.includes(BOBAUTH));
+  check("run22: carol's cheap pass skipped history", !hist22.includes(CAROLAUTH));
+  check("run22: global account still reads with USERKEY", hist22.includes(USERKEY));
+  const famState22 = JSON.parse(await readFile(path.join(dataFolder20, "family-state.json"), "utf8"));
+  check("run22: per-user state isolated", famState22.users["76"] && famState22.users["76"].slots && famState22.users["77"] && famState22.users["77"].slots && !famState22.users["76"].slots["afternoon"], JSON.stringify(Object.keys(famState22.users)));
+  store20 = await readStore20();
+  check("run22: lastRunAt recorded, no errors", ["76", "77", "78"].every((id) => store20.users[id].lastRunAt > 0 && !store20.users[id].lastError));
+  const countBefore22 = subStore.playlists.length;
+  capture();
+  await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
+  uncapture();
+  check("run22: same-day re-run writes nothing new", subStore.playlists.length === countBefore22, `${countBefore22} -> ${subStore.playlists.length}`);
+
+  console.log("\n== run 23: rotated key fails loudly, re-enroll heals ==");
+  rejectKeys.add(ALICEAUTH);
+  capture();
+  await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
+  uncapture();
+  store20 = await readStore20();
+  check("run23: alice's rotated key recorded as lastError", store20.users["76"].lastError && /Wrong username or password/.test(store20.users["76"].lastError.message), JSON.stringify(store20.users["76"].lastError));
+  check("run23: bob unaffected", store20.users["77"].lastError === null && store20.users["77"].lastRunAt > 0);
+  const errPick = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: "morning, dailymix, loved" });
+  check("run23: pick answer surfaces the stale key", /Last run error/i.test(errPick.message), errPick.message);
+  check("run23: pick message under 500", errPick.message.length <= 500);
+  familyKeyOwner.set(ROTATEDAUTH, "alice");
+  const reEnroll = await act("enroll", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: ROTATEDAUTH });
+  check("run23: re-enroll with the new key", /Enrolled as alice/.test(reEnroll.message), reEnroll.message);
+  store20 = await readStore20();
+  check("run23: picks survive re-enrollment", JSON.stringify(store20.users["76"].families) === JSON.stringify(["morning", "dailymix", "loved"]), JSON.stringify(store20.users["76"].families));
+  capture();
+  await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
+  uncapture();
+  store20 = await readStore20();
+  check("run23: healed — lastError cleared", store20.users["76"].lastError === null && store20.users["76"].lastRunAt > 0);
+
+  console.log("\n== run 24: covered global account stays idle ==");
+  const dataFolder24 = path.join(tmpRoot, "data24");
+  const settings24 = { ...settings20, subsonicUsername: "alice" };
+  await act("enroll", { settings: settings24, api, dataFolder: dataFolder24, user: alice, input: ROTATEDAUTH });
+  await act("choosePlaylists", { settings: settings24, api, dataFolder: dataFolder24, user: alice, input: "morning" });
+  await act("enroll", { settings: settings24, api, dataFolder: dataFolder24, user: bob, input: BOBAUTH });
+  await act("choosePlaylists", { settings: settings24, api, dataFolder: dataFolder24, user: bob, input: "none" });
+  const mixuserBefore24 = subStore.playlists.filter((p) => p.owner === OWNER).length;
+  const bobMixesBefore24 = familyMixNames("bob").length;
+  const authMark24 = subsonicAuthSeen.length;
+  const histMark24 = historyKeysSeen.length;
+  const logMark24 = logs.length;
+  capture();
+  await plugin.scheduled({ settings: settings24, api, dataFolder: dataFolder24 });
+  const log24 = logs.slice(logMark24).join("\n");
+  uncapture();
+  check("run24: global pass idles when the account is enrolled", /global pass stays idle/.test(log24), log24.slice(0, 200));
+  check("run24: no u/p auth after the gate", !subsonicAuthSeen.slice(authMark24).some((c) => c.mode === "u/p"));
+  check("run24: only the enrolled key read history", historyKeysSeen.slice(histMark24).every((k) => k === ROTATEDAUTH), JSON.stringify(historyKeysSeen.slice(histMark24)));
+  check("run24: no mixuser playlists created", subStore.playlists.filter((p) => p.owner === OWNER).length === mixuserBefore24);
+  check("run24: enrolled alice still gets her Morning", subStore.playlists.some((p) => p.owner === "alice" && p.name === "Morning" && (p.comment || "").includes("nb1:")));
+  check("run24: bob (none) got no new mixes", familyMixNames("bob").length === bobMixesBefore24, `${bobMixesBefore24} -> ${familyMixNames("bob").length}`);
+
+  console.log("\n== run 25: unenroll + incomplete entry ==");
+  const wrongWord = await act("unenroll", { settings: settings20, api, dataFolder: dataFolder20, user: bob, input: "please" });
+  check("run25: unenroll demands the keyword", /REMOVE/.test(wrongWord.message), wrongWord.message);
+  const ghost = await act("unenroll", { settings: settings20, api, dataFolder: dataFolder20, user: { id: 99, username: "ghost", role: "user" }, input: "REMOVE" });
+  check("run25: unenroll when not enrolled says so", /not enrolled/i.test(ghost.message), ghost.message);
+  const bobMixesBefore25 = subStore.playlists.filter((p) => p.owner === "bob").length;
+  const removed = await act("unenroll", { settings: settings20, api, dataFolder: dataFolder20, user: bob, input: "REMOVE" });
+  check("run25: bob removed", /Removed your enrollment/.test(removed.message), removed.message);
+  store20 = await readStore20();
+  check("run25: store no longer has bob", !store20.users["77"]);
+  check("run25: playlists survive removal", subStore.playlists.filter((p) => p.owner === "bob").length === bobMixesBefore25);
+  store20.users["90"] = { username: "partial" };
+  await writeFile(enrollFile20, JSON.stringify(store20, null, 1));
+  const histMark25 = historyKeysSeen.length;
+  const authMark25 = subsonicAuthSeen.length;
+  const logMark25 = logs.length;
+  capture();
+  await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
+  const log25 = logs.slice(logMark25).join("\n");
+  uncapture();
+  check("run25: incomplete entry skipped with a log", /incomplete; skipped/.test(log25), log25.slice(0, 200));
+  check("run25: removed bob is not touched", !historyKeysSeen.slice(histMark25).includes(BOBAUTH) && !subsonicAuthSeen.slice(authMark25).some((c) => c.auth === BOBAUTH));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exitCode = failed ? 1 : 0;

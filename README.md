@@ -7,7 +7,7 @@ Navidrome anywhere in the loop. AudioMuse analyzes Aurral directly through its
 Subsonic/OpenSubsonic API (the "navidrome" server type in AudioMuse is a
 generic OpenSubsonic client since AudioMuse-AI v3.2.0).
 
-**Three capabilities, one plugin (v1.0.0):** the scheduled NaviBeat mixes
+**Three capabilities, one plugin (v1.1.0):** the scheduled NaviBeat mixes
 below, song radio powered by the same AudioMuse brain, and flow plugin
 shares. One settings form — AudioMuse URL + API token — serves all three.
 This plugin was formerly published as
@@ -15,17 +15,21 @@ This plugin was formerly published as
 (archived); the standalone [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
 was folded in at v0.8.0 and is archived too. See "Upgrading" below.
 
-**Single-user by design.** The plugin acts as one configured Aurral
-account: its credentials own every generated playlist, and its listening
-history feeds every selection. On a multi-user instance everyone shares
-that one account's mixes — per-user generation is not supported (see
-"Known limitations").
+**Single account by default, family mode optional (v1.1.0).** The plugin acts
+as one configured Aurral account: its credentials own every generated
+playlist, and its listening history feeds every selection. From v1.1.0 each
+family member can also enroll their own Aurral API key and get their own
+mixes from their own history, with their own picks of which families
+generate — see "Family mode" below. Enrollment needs the host's action-input
+prompt channel, which ships after Aurral 3.4.0.
 
 This is a GPL-3.0-or-later derivative of
 [navibeat-mixes](https://github.com/nenadjokic/navibeat-mixes) by Nenad Jokic:
 the slot model, selection rules, and `nb1:` wire format are adapted from there,
 with attribution in the source headers. Zero dependencies (Node builtins +
-global `fetch`); no secrets outside Aurral's encrypted plugin settings.
+global `fetch`); no secrets outside Aurral's encrypted plugin settings
+(family-mode enrollment keys are the documented exception — plaintext,
+rotatable keys only).
 
 ## What you get
 
@@ -138,17 +142,19 @@ effect immediately instead of at tomorrow's due date:
   mode; the attribution line is an exact-line match, so a hand-made
   description merely mentioning the plugin is not enough to be adopted.
 
-## Two credentials, and why (Aurral 3.3.0 reality)
+## Two credentials, and why (3.3.0 → 3.4.0)
 
 The plugin needs **both** your Aurral login and your personal API key, because
-the two surfaces authenticate differently on the deployed version:
+the two surfaces authenticate differently:
 
-- **Playlist writes → Subsonic (`/rest`) with username + password.** Aurral
-  3.3.0 does not implement the OpenSubsonic `apiKeyAuthentication` extension
-  (the server rejects the `apiKey` parameter with "API key authentication is
-  not supported"). These are the same credentials the NaviBeat apps pair with.
-  Aurral main has since added the extension — a future upgrade could make this
-  key-only, but 3.3.0 cannot.
+- **Playlist writes → Subsonic (`/rest`).** Aurral 3.3.0 did not implement
+  the OpenSubsonic `apiKeyAuthentication` extension (the server rejected the
+  `apiKey` parameter with "API key authentication is not supported"), so the
+  global account writes with username + password — the same credentials the
+  NaviBeat apps pair with. Aurral 3.4.0 implements the extension: API-key
+  writes work there, and family-mode users enroll with exactly that key
+  ("Family mode" below). The username/password path keeps working on 3.4.0 —
+  both coexist.
 - **Play history → app API (`/api/play-events`) with `X-Api-Key`**, your own
   account key (Aurral web: Settings → the API key row; rotate it there).
   History is scoped to the key's user, and the plugin's built-in apiAccess key
@@ -157,7 +163,60 @@ the two surfaces authenticate differently on the deployed version:
   for the history setting: same empty-history trap.
 
 The password sits in plugin settings, the same trust class as the AudioMuse
-token (Aurral encrypts plugin settings at rest).
+token (Aurral encrypts plugin settings at rest). Family-mode enrollment keys
+are the one exception — plaintext in the dataFolder by necessity; see
+"Family mode" for why that is survivable.
+
+## Family mode (v1.1.0)
+
+Each family member can enroll their own Aurral account and get their own
+mixes, from their own listening history, with their own picks of which
+families generate. Everything runs inside the one scheduled tick — no
+upstream changes, no second install.
+
+**Enroll** (Playlists page → Create playlist menu → "Enroll my mixes").
+The prompt asks for your personal API key (Aurral web: Settings → the API
+key row; rotate it there). The plugin validates the key against both
+surfaces it must work on — play history (`X-Api-Key`) and Subsonic playlist
+writes (`apiKey` auth, which Aurral 3.4.0+ implements) — before storing it.
+The stored identity is the account that clicked: the host hands the handler
+the verified user, never anything self-typed.
+
+**Choose your playlists** ("Choose my playlists"). Type family names —
+morning, afternoon, evening, night, rediscover, onrepeat, essentials,
+discovery, loved, newmusic, neverplayed, wrapped, dailymix, artistradio,
+genreradio (case-insensitive, comma- or space-separated; suggestions
+offered) — or the keywords `all` / `none`. No picks means the global
+toggles apply to you. Picks mean only those families generate for you; the
+global settings stay untouched for everyone else.
+
+**Per user, per tick:** the scheduled run gives each enrolled user their
+own pass — their key reads their history, their writes land under their
+name, their mailbox (NaviBeat compatibility on) takes their re-roll
+commands, and their generation state is isolated. The configured account
+keeps its global pass unless it is itself enrolled (then the global pass
+stays idle — no duplicate mixes). A user who fails (rotated key, revoked
+access) is recorded and reported — "Choose my playlists" surfaces the last
+error, the test button counts it — without touching anyone else.
+
+**Requirements and limits:**
+
+- The enrollment UI needs the host's action-input prompt channel (upstream
+  #2777), merged 2026-12-12 — after the Aurral 3.4.0 tag. On 3.4.0 the
+  actions do not render; the rest of the plugin (global account) is
+  unaffected.
+- Enrolled keys are stored in the plugin dataFolder (`enrollments.json`),
+  which Aurral's settings encryption does NOT cover — a plugin cannot reach
+  the encryption key. That is why enrollment takes rotatable API keys only,
+  never passwords: a leaked store is revocable in one click (Settings →
+  rotate), and the plugin re-validates every key each tick — a rotated key
+  fails loudly and visibly instead of silently stalling.
+- Family runs share one scheduled tick with the global pass; with many
+  enrolled users the run budget (8 minutes of the host's 10-minute cap)
+  defers the remainder to the next tick.
+- Unenroll ("Remove my enrollment", type REMOVE) stops generation for you;
+  your playlists stay. Owned playlists are never auto-deleted — same rule
+  as single-user mode.
 
 ## Library resolvability filter
 
@@ -325,24 +384,24 @@ with it). The rename is install-level, not data-level:
 
 ## Known limitations
 
-- **Single-user instances only.** Scheduled runs carry no user context,
-  so the plugin cannot generate per-user mixes on a multi-user instance:
-  every user would share the one configured account's playlists, built
-  from its listening history. Aurral's accepted plugin-access design ties
-  per-user identity to user-initiated calls (upstream #2920 —
-  per-invocation user-scoped token; #2446 — playlists created for the
-  user who clicked an action), and admin-scoped history/ownership
-  overrides were declined upstream on 2026-12-16 (lklynet/aurral#2949).
-  History-driven personal playlists on a schedule therefore have no
-  supported multi-user path — run this on a single-user instance, or
-  expect one account's mixes for everyone.
+- **Enrollment needs a newer host than 3.4.0.** Family mode (above) makes
+  scheduled generation per-user for ENROLLED users; the unenrolled majority
+  still shares the configured account. The enrollment actions need the
+  host's action-input prompt channel (upstream #2777, merged 2026-12-12),
+  which no released Aurral carries yet — 3.4.0 was tagged the day before.
+  On those hosts the actions stay invisible and the plugin works exactly
+  as before for the global account. Aurral's accepted plugin-access design
+  ties per-user identity to user-initiated calls (#2920, #2446);
+  admin-scoped overrides were declined (#2949) — family mode is
+  deliberately plugin-side: the scheduler fans out per enrolled user inside
+  one tick, no upstream change required.
 - Tracks without a recording MBID are skipped and counted.
 - The similarity index only exists after a completed AudioMuse analysis run;
   until then mixes fill from history (fallback mode) — expected, not a bug.
 - Mix control polling is every 15 minutes (navibeat-mixes polls every 5);
   re-roll latency is bounded by the plugin schedule.
-- Beta plugin API: contracts verified against Aurral main and 3.3.0; minor
-  drift possible.
+- Beta plugin API: contracts verified against Aurral main and 3.3.0/3.4.0;
+  minor drift possible.
 - The Aurral app API cannot write playlist *descriptions* (route schema drops
   the field) — writes go through Subsonic's `comment` parameter instead, which
   works. An upstream one-line schema addition would open the app API path.
@@ -374,8 +433,11 @@ Runs against a stubbed fetch — no live servers. Covers: wire format, mailbox
 commands, idempotency, idle pass, deleted-playlist recreation, fallback
 honesty, bad-key resilience, timezone windows, per-slot isolation, sweep
 failure fail-open, the resolvability filter, the resilient writer against
-unresolvable ids, and all extended families (code-side default rule, MinMixSize
-gate, toggle-off, mailbox re-roll), and rename migration (legacy attribution adopted in place). Last run: **169/169** (Node v26.12.1).
+unresolvable ids, all extended families (code-side default rule, MinMixSize
+gate, toggle-off, mailbox re-roll), rename migration (legacy attribution
+adopted in place), and family mode (enrollment validation, per-user picks vs
+global toggles, fan-out isolation, per-user auth, key rotation,
+covered-global idling, unenroll). Last run: **225/225** (Node v26.12.1).
 
 ## License
 
