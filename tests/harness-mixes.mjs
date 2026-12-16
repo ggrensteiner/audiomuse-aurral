@@ -1243,6 +1243,14 @@ try {
   check("run21: complete last token appends remaining families", Array.isArray(sugAppend) && sugAppend.length === 13 && sugAppend[0] === "morning, evening, afternoon", JSON.stringify(sugAppend && sugAppend[0]));
   const sugGarbage = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "morning, xyz" });
   check("run21: unmatched fragment with known tokens suggests nothing", Array.isArray(sugGarbage) && sugGarbage.length === 0, JSON.stringify(sugGarbage));
+  const listMsg = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: alice, input: "LIST" });
+  check("run21: list keyword shows current picks", typeof listMsg.message === "string" && /morning, dailymix, loved/.test(listMsg.message) && /Available:/.test(listMsg.message), String(listMsg.message));
+  const afterList21 = await readStore20();
+  check("run21: list keyword changes nothing", JSON.stringify(afterList21.users["76"].families) === JSON.stringify(["morning", "dailymix", "loved"]), JSON.stringify(afterList21.users["76"].families));
+  const showMsg = await act("showPicks", { settings: settings20, api, dataFolder: dataFolder20, user: alice });
+  check("run21: showPicks action mirrors the list", typeof showMsg.message === "string" && /morning, dailymix, loved/.test(showMsg.message), String(showMsg.message));
+  const carolHelp = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: carol, input: "help" });
+  check("run21: help keyword for none-picks user", typeof carolHelp.message === "string" && /nothing generates/.test(carolHelp.message), String(carolHelp.message));
   store20 = await readStore20();
   check("run21: picks persisted", JSON.stringify(store20.users["76"].families) === JSON.stringify(["morning", "dailymix", "loved"]), JSON.stringify(store20.users["76"].families));
   check("run21: carol picks none persisted", Array.isArray(store20.users["78"].families) && store20.users["78"].families.length === 0);
@@ -1339,6 +1347,10 @@ try {
   store20 = await readStore20();
   check("run25: store no longer has bob", !store20.users["77"]);
   check("run25: playlists survive removal", subStore.playlists.filter((p) => p.owner === "bob").length === bobMixesBefore25);
+  const bobShow25 = await act("showPicks", { settings: settings20, api, dataFolder: dataFolder20, user: bob });
+  check("run25: showPicks for unenrolled points at enroll", typeof bobShow25.message === "string" && /not enrolled/i.test(bobShow25.message), String(bobShow25.message));
+  const bobList25 = await act("choosePlaylists", { settings: settings20, api, dataFolder: dataFolder20, user: bob, input: "list" });
+  check("run25: list keyword for unenrolled says so", typeof bobList25.message === "string" && /not enrolled/i.test(bobList25.message), String(bobList25.message));
   store20.users["90"] = { username: "partial" };
   await writeFile(enrollFile20, JSON.stringify(store20, null, 1));
   const histMark25 = historyKeysSeen.length;

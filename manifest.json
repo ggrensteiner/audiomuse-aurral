@@ -1,7 +1,7 @@
 {
   "id": "audiomuse-aurral",
   "name": "AudioMuse for Aurral",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "api": 1,
   "description": "NaviBeat-compatible daily mixes from Aurral listening history, filled with AudioMuse sonic similarity. Song radio picks sonically similar tracks; flows' plugin share gets one track each from AudioMuse-similar artists. One AudioMuse config serves all three. Family mode: per-user key enrollment.",
   "uses": [
@@ -212,7 +212,7 @@
       "target": "playlists",
       "input": {
         "label": "Which mixes do you want?",
-        "placeholder": "e.g. morning, dailymix, loved — or all / none",
+        "placeholder": "type list for your picks — or e.g. morning, dailymix",
         "suggest": true
       }
     },
@@ -224,6 +224,11 @@
         "label": "Type REMOVE to confirm",
         "placeholder": "REMOVE"
       }
+    },
+    {
+      "id": "showPicks",
+      "label": "Show my picks",
+      "target": "playlists"
     }
   ],
   "events": [],

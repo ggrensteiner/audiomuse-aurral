@@ -190,7 +190,11 @@ accumulate what you typed — the host prompt replaces the input on pick, so
 a suggestion carries the whole list and picking one appends instead of
 wiping) — or the keywords `all` / `none`. No picks means the global
 toggles apply to you. Picks mean only those families generate for you; the
-global settings stay untouched for everyone else.
+global settings stay untouched for everyone else. The prompt cannot
+pre-fill your current picks (host design — the input schema has no value
+field), so seeing them is one step away: type `list` (or help/show/picks/
+?) — or click **Show my picks**, a no-input action — and the answer lists
+what you have chosen plus everything available.
 
 **Per user, per tick:** the scheduled run gives each enrolled user their
 own pass — their key reads their history, their writes land under their
@@ -439,9 +443,10 @@ unresolvable ids, all extended families (code-side default rule, MinMixSize
 gate, toggle-off, mailbox re-roll), rename migration (legacy attribution
 adopted in place), family mode (enrollment validation, per-user picks vs
 global toggles, fan-out isolation, per-user auth, key rotation,
-covered-global idling, unenroll), and suggestion accumulation (the host
+covered-global idling, unenroll), suggestion accumulation (the host
 prompt replaces the input on pick — suggestions answer with the whole
-accumulated list). Last run: **229/229** (Node v26.12.1).
+accumulated list), and picks visibility (list keyword, Show my picks
+action). Last run: **235/235** (Node v26.12.1).
 
 ## License
 

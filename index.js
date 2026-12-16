@@ -950,6 +950,24 @@ const TOKEN_TOGGLES = {
   dailymix: "enableDailyMix", artistradio: "enableArtistRadio", genreradio: "enableGenreRadio",
 };
 
+// Keywords that SHOW the current picks instead of changing them. The host
+// prompt cannot pre-fill the input (PluginActionPrompt starts empty and the
+// manifest input schema has no value field), so the current value lives one
+// keyword — or one click on the no-input "Show my picks" action — away.
+const PICKS_KEYWORDS = new Set(["list", "help", "show", "picks", "?"]);
+
+function picksSummary(rec) {
+  const username = normalizeText(rec.username);
+  const picks = Array.isArray(rec.families) ? rec.families : null;
+  const current = picks === null
+    ? "none chosen yet — the global toggles apply to you"
+    : picks.length ? picks.join(", ") : "none — nothing generates until you pick";
+  let message = `${username ? `Your picks (${username}): ` : "Your picks: "}${current}.`;
+  message += ` Available: ${FAMILY_TOKENS.join(", ")}.`;
+  message += " To change: type the families you want (commas or spaces) or all / none — type list any time to see this again.";
+  return truncateText(message, 495);
+}
+
 // The host-verified clicking user, or null when the call carries none.
 function clickUser(input) {
   const user = input && input.user;
@@ -2454,8 +2472,8 @@ export default {
           return { message: "You are not enrolled yet. Run \"Enroll my mixes\" first (Playlists page -> Create playlist menu)." };
         }
         const typed = normalizeText(input && input.input);
-        if (!typed) {
-          return { message: truncateText(`Type the families you want — e.g. morning, dailymix, loved — or the keywords all / none. Available: ${FAMILY_TOKENS.join(", ")}.`, 495) };
+        if (PICKS_KEYWORDS.has(typed.toLowerCase()) || !typed) {
+          return { message: picksSummary(rec) };
         }
         const { tokens, unknown } = parseFamilySelection(typed);
         rec.families = tokens;
@@ -2494,6 +2512,24 @@ export default {
         return { message: `Removed your enrollment, ${username}. Your playlists stay; generation for you stops. Re-enroll anytime — your key works again immediately.` };
       } catch (error) {
         return { message: `Removal failed: ${truncateText(String((error && error.message) || error), 300)}` };
+      }
+    },
+
+    // No input by design: one click answers with the current picks — the
+    // prompt cannot pre-fill them, so this is the zero-typing path.
+    async showPicks(input) {
+      try {
+        const user = clickUser(input);
+        const { dataFolder } = input || {};
+        if (!user) return { message: "Run this from your own account." };
+        const store = await loadEnrollments(dataFolder);
+        const rec = store.users[String(user.id)];
+        if (!rec) {
+          return { message: "You are not enrolled — the global toggles apply to you. Run \"Enroll my mixes\" to get your own." };
+        }
+        return { message: picksSummary(rec) };
+      } catch (error) {
+        return { message: `Could not read your picks: ${truncateText(String((error && error.message) || error), 300)}` };
       }
     },
   },
