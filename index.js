@@ -107,6 +107,17 @@ const ATTRIBUTION = "Made by audiomuse-aurral · aurral";
 // the old attribution line. Keep adopting them so the rename never orphans
 // or duplicates an existing shelf.
 const LEGACY_ATTRIBUTIONS = ["Made by NaviBeat AudioMuse Mixes · aurral"];
+
+// Description pass marker (v1.1.5): family mode gives the household two
+// kinds of shelves. The global pass writes the family-shared mixes; each
+// enrolled member's own pass writes their personal ones. A single-account
+// install (zero enrolled) marks nothing — there is no family to
+// differentiate from. The marker prefixes the human sentence: it rides the
+// truncation-safe head and never touches the attribution line (the exact-
+// match identity marker) or the nb1 machine line (last, six fields).
+const FAMILY_SHARED_MARKER = "family shared";
+const PERSONAL_MARKER = "personal";
+const DESC_MARKER_VERSION = 1;
 const CONTROL_NAME = "audiomuse-aurral (control)";
 const RESULT_LINES_KEPT = 5;
 
@@ -292,15 +303,17 @@ function formatMetaLine(meta) {
   return ["nb1", meta.kind, meta.slot, meta.date, meta.mode, String(meta.count)].join(":");
 }
 
-function makeDescription(human, meta, navibeat = true) {
+function makeDescription(human, meta, navibeat = true, marker = "") {
   // Off: attribution only — the nb1 machine line is what the NaviBeat apps
   // parse, and plain-Aurral mode has no use for it.
   const tail = navibeat ? `${ATTRIBUTION}\n${formatMetaLine(meta)}` : ATTRIBUTION;
-  let text = `${normalizeText(human)}\n${tail}`;
+  // The pass marker prefixes the human sentence (family shared / personal).
+  const head = normalizeText(marker) ? `${normalizeText(marker)} · ${normalizeText(human)}` : normalizeText(human);
+  let text = `${head}\n${tail}`;
   if (text.length > DESCRIPTION_MAX) {
     // Truncate the human sentence, never the machine tail.
     const budget = DESCRIPTION_MAX - tail.length - 1;
-    const shortened = budget > 20 ? `${normalizeText(human).slice(0, budget)}…` : normalizeText(human).slice(0, 20);
+    const shortened = budget > 20 ? `${head.slice(0, budget)}…` : head.slice(0, 20);
     text = `${shortened}\n${tail}`;
   }
   return text;
@@ -1072,6 +1085,7 @@ async function runFamilyUser(baseSettings, api, dataFolder, familyState, userId,
   let uState = familyState.users[userId];
   if (!uState) uState = familyState.users[userId] = freshFamilyState();
   const uModeChanged = uState.navibeatMode !== navibeat;
+  const uMarkerChanged = uState.descMarker !== DESC_MARKER_VERSION;
   if (navibeat) {
     try {
       const control = await ensureControl(settings, api, uState, username);
@@ -1084,8 +1098,9 @@ async function runFamilyUser(baseSettings, api, dataFolder, familyState, userId,
       log(`family ${username}: mailbox pass failed: ${String((error && error.message) || error)}`);
     }
   }
-  await generateDue(settings, api, uState, username, { force: uModeChanged, dataFolder });
+  await generateDue(settings, api, uState, username, { force: uModeChanged || uMarkerChanged, dataFolder });
   uState.navibeatMode = navibeat;
+  uState.descMarker = DESC_MARKER_VERSION;
 }
 
 // ---------------------------------------------------------- control mailbox
@@ -1499,7 +1514,7 @@ function enabledSlots(settings) {
   return [...slots, ...extraSlotKeys(settings)];
 }
 
-async function generateSlot(settings, api, state, built, slot, size, cap, username, libMbids = null) {
+async function generateSlot(settings, api, state, built, slot, size, cap, username, libMbids = null, marker = "") {
   let seeds = [];
   let mode = "fallback";
   let extra = null;
@@ -1556,7 +1571,7 @@ async function generateSlot(settings, api, state, built, slot, size, cap, userna
     date: localDate(),
     mode,
     count: mix.length,
-  }, navibeatOn(settings));
+  }, navibeatOn(settings), marker);
   await writeMix(settings, api, state, { name, kind, slot, comment, songIds, label: slot, mode, username });
   if (state.lastError && state.lastError.slot === slot) state.lastError = null;
 }
@@ -1591,7 +1606,7 @@ async function writeMix(settings, api, state, opts) {
 // library sweep rows, and the queue's favorite/sort/genre filters. Selections
 // are navibeat-faithful (scored + capped, no AudioMuse padding), gated by
 // navibeat's MinMixSize: a thinner selection is not written.
-async function generateExtraSlot(settings, api, state, built, events, libRows, slotKey, size, cap, username, libMbids) {
+async function generateExtraSlot(settings, api, state, built, events, libRows, slotKey, size, cap, username, libMbids, marker = "") {
   const found = familyForKey(slotKey);
   if (!found) return;
   const { fam, n } = found;
@@ -1681,12 +1696,12 @@ async function generateExtraSlot(settings, api, state, built, events, libRows, s
     return;
   }
   const songIds = selection.map((t) => `song:recording:${t.mbid}`);
-  const comment = makeDescription(extraSentence(fam, subject), { kind, slot, date: localDate(), mode, count: selection.length }, navibeatOn(settings));
+  const comment = makeDescription(extraSentence(fam, subject), { kind, slot, date: localDate(), mode, count: selection.length }, navibeatOn(settings), marker);
   await writeMix(settings, api, state, { name, kind, slot, comment, songIds, label: slotKey, mode, username });
   if (state.lastError && state.lastError.slot === slotKey) state.lastError = null;
 }
 
-async function generateDue(settings, api, state, username, { forceSlots = null, force = false, dataFolder = "" } = {}) {
+async function generateDue(settings, api, state, username, { forceSlots = null, force = false, dataFolder = "", descMarker = "" } = {}) {
   const size = Math.max(5, numberOr(settings.mixSize, 30));
   const cap = Math.max(1, numberOr(settings.maxPerArtist, 3));
   const enabled = new Set(forceSlots || enabledSlots(settings));
@@ -1734,12 +1749,16 @@ async function generateDue(settings, api, state, username, { forceSlots = null, 
     ? { on: true, count: libMbids.size, at: Date.now() }
     : { on: false, error: lib.error, at: Date.now() };
   if (due.length) log(`tick: ${due.length} of ${allSlotKeys(settings).length} enabled slot(s) due`);
+  // Pass marker: enrolled users' settings clones carry __familyAuth and get
+  // "personal"; the global pass supplies descMarker only while family mode
+  // is in play (zero enrolled = no marker anywhere).
+  const passMarker = settings.__familyAuth ? PERSONAL_MARKER : normalizeText(descMarker);
   for (const slot of due) {
     try {
       if (CORE_SLOTS.includes(slot)) {
-        await generateSlot(settings, api, state, built, slot, size, cap, username, libMbids);
+        await generateSlot(settings, api, state, built, slot, size, cap, username, libMbids, passMarker);
       } else {
-        await generateExtraSlot(settings, api, state, built, history.events, libRows, slot, size, cap, username, libMbids);
+        await generateExtraSlot(settings, api, state, built, history.events, libRows, slot, size, cap, username, libMbids, passMarker);
       }
     } catch (error) {
       const message = String((error && error.message) || error);
@@ -2312,6 +2331,13 @@ export default {
     if (modeChanged && state.navibeatMode !== undefined) {
       log(`NaviBeat compatibility ${state.navibeatMode ? "on" : "off"} -> ${navibeat ? "on" : "off"}: rewriting today's playlists to match`);
     }
+    // Description-marker upgrade (v1.1.5): one forced rewrite pass so every
+    // existing playlist says "family shared" or "personal" from the first
+    // tick after the update, not at tomorrow's due date.
+    const markerChanged = state.descMarker !== DESC_MARKER_VERSION;
+    if (markerChanged && state.descMarker !== undefined) {
+      log(`description markers: rewriting today's playlists so each mix says which kind of shelf it is`);
+    }
 
     // Family mode: when users have enrolled, each gets their own pass —
     // credentials, playlist picks, mailbox, and generation state per user.
@@ -2357,6 +2383,10 @@ export default {
     if (coveredGlobal) {
       log("family: the configured account is enrolled — the global pass stays idle (no duplicate generation)");
     } else {
+      // Global pass marker: while family mode is in play the configured
+      // account's mixes are the family's shared shelves; a single-account
+      // install marks nothing.
+      const globalMarker = enrolled.length ? FAMILY_SHARED_MARKER : "";
       // Mailbox first (NaviBeat compatibility on only): a re-roll command
       // forces regeneration, and the same-day check below then sees today's
       // date and skips. Plain mode never creates or polls the control list.
@@ -2365,7 +2395,7 @@ export default {
           const control = await ensureControl(settings, api, state, username);
           if (control.ok && control.playlist) {
             await pollMailbox(settings, api, control.playlist, async (slots) => {
-              await generateDue(settings, api, state, username, { forceSlots: slots, force: true, dataFolder });
+              await generateDue(settings, api, state, username, { forceSlots: slots, force: true, dataFolder, descMarker: globalMarker });
               await saveState(dataFolder, state);
             });
           }
@@ -2375,10 +2405,11 @@ export default {
       }
 
       try {
-        await generateDue(settings, api, state, username, { force: modeChanged, dataFolder });
+        await generateDue(settings, api, state, username, { force: modeChanged || markerChanged, dataFolder, descMarker: globalMarker });
         // Record only on success: a failed pass leaves the mode unrecorded so
         // the next tick retries the forced rewrite instead of sleeping till tomorrow.
         state.navibeatMode = navibeat;
+        state.descMarker = DESC_MARKER_VERSION;
       } catch (error) {
         log(`generation pass failed: ${String((error && error.message) || error)}`);
       }

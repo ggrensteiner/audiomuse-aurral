@@ -208,6 +208,15 @@ stays idle — no duplicate mixes). A user who fails (rotated key, revoked
 access) is recorded and reported — "Choose my playlists" surfaces the last
 error, the test button counts it — without touching anyone else.
 
+**Description markers (v1.1.5):** every generated mix says which kind of
+shelf it is. The global pass writes `family shared · ...` sentences; each
+enrolled member's own pass writes `personal · ...`. The marker prefixes
+the human sentence — it never disturbs the attribution line (the adoption
+identity) or the `nb1:` machine line, and a single-account install (zero
+enrolled) writes no marker at all. Upgrading forces one rewrite pass, so
+existing playlists carry the marker from the first tick after the update
+instead of at tomorrow's due date.
+
 **Requirements and limits:**
 
 - The enrollment UI needs the host's action-input prompt channel (upstream
@@ -508,7 +517,7 @@ global toggles, fan-out isolation, per-user auth, key rotation,
 covered-global idling, unenroll), suggestion accumulation (the host
 prompt replaces the input on pick — suggestions answer with the whole
 accumulated list), and picks visibility (list keyword, Show my picks
-action). Last run: **235/235** (Node v26.12.1).
+action). Last run: **242/242** (Node v26.12.1).
 
 ## License
 

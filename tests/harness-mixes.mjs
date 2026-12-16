@@ -600,6 +600,8 @@ try {
     }
   }
 
+  const marked1 = subStore.playlists.filter((p) => p.owner === OWNER && parseNb1(p.comment) && /^(family shared|personal) ·/.test(p.comment));
+  check("run1: single-account install writes no pass marker", marked1.length === 0, JSON.stringify(marked1.map((p) => p.name)));
   check("hand-made playlist untouched", JSON.stringify(subStore.playlists[0]) === handmadeBefore);
   check("foreign-owner playlist untouched", JSON.stringify(subStore.playlists[1]) === foreignBefore);
 
@@ -1285,6 +1287,30 @@ try {
   check("run22: per-user state isolated", famState22.users["76"] && famState22.users["76"].slots && famState22.users["77"] && famState22.users["77"].slots && !famState22.users["76"].slots["afternoon"], JSON.stringify(Object.keys(famState22.users)));
   store20 = await readStore20();
   check("run22: lastRunAt recorded, no errors", ["76", "77", "78"].every((id) => store20.users[id].lastRunAt > 0 && !store20.users[id].lastError));
+  const aliceMix22 = subStore.playlists.find((p) => p.owner === "alice" && p.name === "Morning" && parseNb1(p.comment));
+  check("run22: alice's mix is marked personal", /^personal · /.test(aliceMix22 ? aliceMix22.comment : ""), aliceMix22 ? aliceMix22.comment.slice(0, 50) : "missing");
+  const bobMix22 = subStore.playlists.find((p) => p.owner === "bob" && p.name === "Morning" && parseNb1(p.comment));
+  check("run22: bob's mixes are marked personal", !!bobMix22 && /^personal · /.test(bobMix22.comment), bobMix22 ? bobMix22.comment.slice(0, 50) : "missing");
+  const globalMix22 = subStore.playlists.find((p) => p.owner === OWNER && p.name === "Morning" && parseNb1(p.comment));
+  check("run22: the global pass is marked family shared", /^family shared · /.test(globalMix22 ? globalMix22.comment : ""), globalMix22 ? globalMix22.comment.slice(0, 50) : "missing");
+  check("run22: marker keeps the nb1 wire line intact", !!globalMix22 && parseNb1(globalMix22.comment).kind === "timeofday" && parseNb1(globalMix22.comment).slot === "morning", globalMix22 ? JSON.stringify(parseNb1(globalMix22.comment)) : "missing");
+  check("run22: marker keeps the attribution line exact", !!globalMix22 && globalMix22.comment.split("\n").map((l) => l.trim()).includes("Made by audiomuse-aurral · aurral"));
+  // Upgrade path: stale descriptions (marker stripped, version reset) get
+  // rewritten by the first tick after the update — no waiting for due dates.
+  if (aliceMix22) aliceMix22.comment = aliceMix22.comment.replace(/^personal · /, "");
+  if (globalMix22) globalMix22.comment = globalMix22.comment.replace(/^family shared · /, "");
+  const famState22b = JSON.parse(await readFile(path.join(dataFolder20, "family-state.json"), "utf8"));
+  famState22b.users["76"].descMarker = 0;
+  await writeFile(path.join(dataFolder20, "family-state.json"), JSON.stringify(famState22b));
+  const mixes22b = JSON.parse(await readFile(path.join(dataFolder20, "mixes.json"), "utf8"));
+  mixes22b.descMarker = 0;
+  await writeFile(path.join(dataFolder20, "mixes.json"), JSON.stringify(mixes22b));
+  capture();
+  await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
+  uncapture();
+  const aliceAfter22 = subStore.playlists.find((p) => p.owner === "alice" && p.name === "Morning" && parseNb1(p.comment));
+  const globalAfter22 = subStore.playlists.find((p) => p.owner === OWNER && p.name === "Morning" && parseNb1(p.comment));
+  check("run22: marker version bump rewrites stale descriptions", /^personal · /.test(aliceAfter22 ? aliceAfter22.comment : "") && /^family shared · /.test(globalAfter22 ? globalAfter22.comment : ""), JSON.stringify([aliceAfter22 ? aliceAfter22.comment.slice(0, 30) : "missing", globalAfter22 ? globalAfter22.comment.slice(0, 30) : "missing"]));
   const countBefore22 = subStore.playlists.length;
   capture();
   await plugin.scheduled({ settings: settings20, api, dataFolder: dataFolder20 });
