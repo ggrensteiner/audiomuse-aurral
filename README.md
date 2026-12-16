@@ -186,7 +186,9 @@ the verified user, never anything self-typed.
 morning, afternoon, evening, night, rediscover, onrepeat, essentials,
 discovery, loved, newmusic, neverplayed, wrapped, dailymix, artistradio,
 genreradio (case-insensitive, comma- or space-separated; suggestions
-offered) — or the keywords `all` / `none`. No picks means the global
+accumulate what you typed — the host prompt replaces the input on pick, so
+a suggestion carries the whole list and picking one appends instead of
+wiping) — or the keywords `all` / `none`. No picks means the global
 toggles apply to you. Picks mean only those families generate for you; the
 global settings stay untouched for everyone else.
 
@@ -435,9 +437,11 @@ honesty, bad-key resilience, timezone windows, per-slot isolation, sweep
 failure fail-open, the resolvability filter, the resilient writer against
 unresolvable ids, all extended families (code-side default rule, MinMixSize
 gate, toggle-off, mailbox re-roll), rename migration (legacy attribution
-adopted in place), and family mode (enrollment validation, per-user picks vs
+adopted in place), family mode (enrollment validation, per-user picks vs
 global toggles, fan-out isolation, per-user auth, key rotation,
-covered-global idling, unenroll). Last run: **225/225** (Node v26.12.1).
+covered-global idling, unenroll), and suggestion accumulation (the host
+prompt replaces the input on pick — suggestions answer with the whole
+accumulated list). Last run: **229/229** (Node v26.12.1).
 
 ## License
 

@@ -2500,10 +2500,45 @@ export default {
 
   suggest: {
     // Family names only — the key prompt has no suggest by design (see above).
+    //
+    // The host prompt REPLACES the whole input with the picked suggestion
+    // (PluginActionPrompt.tsx: setText(suggestion)) and sends the FULL
+    // debounced input as the query. Suggestions therefore answer with the
+    // whole accumulated list — the tokens already typed, joined with the
+    // candidate — so picking one appends instead of wiping. A trailing
+    // partial word is completed in place; a glued word ("morningevening")
+    // is split at its known-token prefix; a complete last token switches to
+    // append mode (candidates = families not yet listed).
     choosePlaylists(input) {
-      const q = normalizeText(input && input.query).toLowerCase();
-      const matches = q ? FAMILY_TOKENS.filter((t) => t.includes(q)) : FAMILY_TOKENS;
-      return (matches.length ? matches : FAMILY_TOKENS).slice(0, 15);
+      const raw = normalizeText(input && input.query);
+      const words = raw.toLowerCase().split(/[,;\s]+/).filter(Boolean);
+      if (!words.length) return [...FAMILY_TOKENS];
+      const last = words[words.length - 1];
+      const known = [];
+      for (const w of words.slice(0, -1)) {
+        if (FAMILY_TOKENS.includes(w) && !known.includes(w)) known.push(w);
+      }
+      let fragment = last;
+      if (FAMILY_TOKENS.includes(last)) {
+        if (!known.includes(last)) known.push(last);
+        fragment = "";
+      } else {
+        for (const t of FAMILY_TOKENS) {
+          if (last.length > t.length && last.startsWith(t)) {
+            if (!known.includes(t)) known.push(t);
+            fragment = last.slice(t.length);
+            break;
+          }
+        }
+      }
+      const joined = (tokens) => tokens.join(", ");
+      if (!fragment) {
+        const candidates = FAMILY_TOKENS.filter((t) => !known.includes(t));
+        return candidates.map((t) => joined([...known, t])).slice(0, 15);
+      }
+      const matches = FAMILY_TOKENS.filter((t) => t.includes(fragment));
+      if (!matches.length) return known.length ? [] : [...FAMILY_TOKENS];
+      return matches.map((m) => joined([...known, m])).slice(0, 15);
     },
   },
 };

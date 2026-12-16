@@ -1235,6 +1235,14 @@ try {
   check("run21: suggest matches substring", Array.isArray(sugRadio) && sugRadio.join(",") === "artistradio,genreradio", JSON.stringify(sugRadio));
   const sugNone = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "zzz" });
   check("run21: suggest falls back to all tokens", Array.isArray(sugNone) && sugNone.length === 15, JSON.stringify(sugNone && sugNone.length));
+  const sugAccum = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "morning, dail" });
+  check("run21: suggestion accumulates (typed list preserved)", Array.isArray(sugAccum) && sugAccum.length === 1 && sugAccum[0] === "morning, dailymix", JSON.stringify(sugAccum));
+  const sugGlued = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "morningevening" });
+  check("run21: glued word splits at known token", Array.isArray(sugGlued) && sugGlued.length === 1 && sugGlued[0] === "morning, evening", JSON.stringify(sugGlued));
+  const sugAppend = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "morning, evening" });
+  check("run21: complete last token appends remaining families", Array.isArray(sugAppend) && sugAppend.length === 13 && sugAppend[0] === "morning, evening, afternoon", JSON.stringify(sugAppend && sugAppend[0]));
+  const sugGarbage = plugin.suggest.choosePlaylists({ settings: settings20, api, dataFolder: dataFolder20, user: alice, query: "morning, xyz" });
+  check("run21: unmatched fragment with known tokens suggests nothing", Array.isArray(sugGarbage) && sugGarbage.length === 0, JSON.stringify(sugGarbage));
   store20 = await readStore20();
   check("run21: picks persisted", JSON.stringify(store20.users["76"].families) === JSON.stringify(["morning", "dailymix", "loved"]), JSON.stringify(store20.users["76"].families));
   check("run21: carol picks none persisted", Array.isArray(store20.users["78"].families) && store20.users["78"].families.length === 0);
