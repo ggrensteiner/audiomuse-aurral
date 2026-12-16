@@ -53,15 +53,18 @@ below):
 | Artist Radio | 5 | on | top artists × library grouping | pure shelf per artist |
 | Genre Radio | 3 | on | library browse `kind=genres` + queue `genre` filter | top genres, your plays first |
 
-**On Aurral, every toggle is off at install.** The host delivers `false`
-for every boolean you have not saved and never reads a manifest `default`
-hint, so a fresh install generates nothing until you enable the families
-you want (Settings → Plugins → this plugin). The table's *Navibeat
-default* column is upstream navibeat's rule — everything ON except Never
-Played — the code-side fallback intent, not Aurral's install state.
+**On current Aurral, every toggle is off at install.** The host delivers
+`false` for every boolean you have not saved and ignores manifest
+`default` hints, so a fresh install generates nothing until you enable
+the families you want (Settings → Plugins → this plugin). The manifest
+declares three of them — **Discovery, New Music, Essentials** — as
+default-on; those wake up on a fresh install only on a host that honors
+manifest defaults. The table's *Navibeat default* column is upstream
+navibeat's rule — everything ON except Never Played — the code-side
+fallback intent, not Aurral's install state.
 
-With **NaviBeat compatibility** enabled — off at install, like every
-other toggle — the mixes are ordinary Aurral playlists that the
+With **NaviBeat compatibility** enabled — off at install, no default
+declared — the mixes are ordinary Aurral playlists that the
 **NaviBeat apps** (Android/iOS) recognize: shelf them by hour of day,
 show covers, and re-roll them from your phone through the control
 mailbox. With it off, they are ordinary Aurral playlists, full stop — no
@@ -109,7 +112,7 @@ wire format, no mailbox (details below).
 
 ## NaviBeat compatibility (settings checkbox)
 
-One checkbox — **off at install**, like every other toggle — governing
+One checkbox — **off at install** (no default declared) — governing
 what the generated playlists look like and whether the NaviBeat re-roll
 protocol is live:
 
@@ -397,8 +400,8 @@ with it). The rename is install-level, not data-level:
    both schedule and fight over the same playlist names.
 2. **Re-enter the settings** (plugin settings are keyed per id): AudioMuse
    URL + token, Aurral username/password + personal API key, time zone,
-   family toggles, NaviBeat compatibility. Toggles all start unchecked —
-   enable the families you want (see "What you get").
+   family toggles, NaviBeat compatibility. Toggles all start unchecked on
+   current Aurral — enable the families you want (see "What you get").
 3. Plugin state starts cold (new data folder): the library sweep and radio
    mapping rebuild on the first tick (within ~15 minutes); radio stays
    native until then.
@@ -426,9 +429,11 @@ with it). The rename is install-level, not data-level:
      "Two credentials" above).
    - **Time zone** (e.g. `America/Denver`) — slot windows follow that clock,
      not the container's UTC.
-   - **Family toggles** — every toggle installs **off** (Aurral delivers
-     `false` for unsaved booleans and ignores manifest defaults), so
-     enable the families you want; with all toggles off nothing generates.
+   - **Family toggles** — every toggle installs **off** on current Aurral
+     (it delivers `false` for unsaved booleans and ignores manifest
+     defaults), so enable the families you want; with all toggles off
+     nothing generates. The manifest declares Discovery, New Music and
+     Essentials as default-on for hosts that honor manifest defaults.
      (Navibeat's upstream rule is all ON except Never Played.)
    - **NaviBeat compatibility** (off at install): while off, the plugin
      writes ordinary Aurral playlists only — no `nb1:` wire format, no

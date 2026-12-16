@@ -1,7 +1,7 @@
 {
   "id": "audiomuse-aurral",
   "name": "AudioMuse for Aurral",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "api": 1,
   "description": "NaviBeat-compatible daily mixes from Aurral listening history, filled with AudioMuse sonic similarity. Song radio picks sonically similar tracks; flows' plugin share gets one track each from AudioMuse-similar artists. One AudioMuse config serves all three. Family mode: per-user key enrollment.",
   "uses": [
@@ -121,78 +121,71 @@
       "key": "enableOnRepeat",
       "label": "On Repeat mix",
       "type": "boolean",
-      "help": "What you play on repeat right now: high counts, touched within 30 days. Off at install — enable to generate.",
-      "default": true
+      "help": "What you play on repeat right now: high counts, touched within 30 days. Off at install — enable to generate."
     },
     {
       "key": "enableEssentials",
       "label": "Essentials mix",
       "type": "boolean",
-      "help": "Your all-time chart: the most played tracks in your history. Off at install — enable to generate.",
+      "help": "Your all-time chart: the most played tracks in your history. Declared default-on — live where the host honors manifest defaults; current Aurral installs off.",
       "default": true
     },
     {
       "key": "enableDiscovery",
       "label": "Discovery mix",
       "type": "boolean",
-      "help": "Once yours, now forgotten: few plays, long gap. Off at install — enable to generate.",
+      "help": "Once yours, now forgotten: few plays, long gap. Declared default-on — live where the host honors manifest defaults; current Aurral installs off.",
       "default": true
     },
     {
       "key": "enableLoved",
       "label": "Loved Songs mix",
       "type": "boolean",
-      "help": "Your starred songs, oldest love first. Off at install — enable to generate.",
-      "default": true
+      "help": "Your starred songs, oldest love first. Off at install — enable to generate."
     },
     {
       "key": "enableNewMusic",
       "label": "New Music mix",
       "type": "boolean",
-      "help": "Newest library releases, unplayed first. Off at install — enable to generate.",
+      "help": "Newest library releases, unplayed first. Declared default-on — live where the host honors manifest defaults; current Aurral installs off.",
       "default": true
     },
     {
       "key": "enableNeverPlayed",
       "label": "Never Played mix",
       "type": "boolean",
-      "help": "Library tracks you have never played, reshuffled daily. Off at install like every toggle — navibeat's rule also keeps it off.",
+      "help": "Library tracks you have never played, reshuffled daily. Off at install — navibeat's rule also keeps it off.",
       "default": false
     },
     {
       "key": "enableWrapped",
       "label": "Wrapped mix",
       "type": "boolean",
-      "help": "Year in review: most played this year. Last year's recap stays on the shelf. Off at install — enable to generate.",
-      "default": true
+      "help": "Year in review: most played this year. Last year's recap stays on the shelf. Off at install — enable to generate."
     },
     {
       "key": "enableDailyMix",
       "label": "Daily Mixes (3)",
       "type": "boolean",
-      "help": "Anchor-artist mixes from your most played artists. Off at install — enable to generate.",
-      "default": true
+      "help": "Anchor-artist mixes from your most played artists. Off at install — enable to generate."
     },
     {
       "key": "enableArtistRadio",
       "label": "Artist Radios (5)",
       "type": "boolean",
-      "help": "One shelf per top artist you own. Off at install — enable to generate.",
-      "default": true
+      "help": "One shelf per top artist you own. Off at install — enable to generate."
     },
     {
       "key": "enableGenreRadio",
       "label": "Genre Radios (3)",
       "type": "boolean",
-      "help": "Top genres from the library browse page, your plays first. Off at install — enable to generate.",
-      "default": true
+      "help": "Top genres from the library browse page, your plays first. Off at install — enable to generate."
     },
     {
       "key": "navibeatCompatible",
       "label": "NaviBeat compatibility",
       "type": "boolean",
-      "help": "Off at install. When on: mixes carry the nb1 wire format and a control playlist receives re-roll commands from the NaviBeat apps. Note: that control playlist shows in your playlist list and cannot be hidden. When off: the plugin writes ordinary playlists for use in Aurral.",
-      "default": true
+      "help": "Off at install. When on: mixes carry the nb1 wire format and a control playlist receives re-roll commands from the NaviBeat apps. Note: that control playlist shows in your playlist list and cannot be hidden. When off: the plugin writes ordinary playlists for use in Aurral."
     }
   ],
   "test": true,
