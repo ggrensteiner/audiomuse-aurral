@@ -15,6 +15,12 @@ This plugin was formerly published as
 (archived); the standalone [AudioMuse Sonic Radio](https://github.com/ggrensteiner/audiomuse-radio)
 was folded in at v0.8.0 and is archived too. See "Upgrading" below.
 
+**Single-user by design.** The plugin acts as one configured Aurral
+account: its credentials own every generated playlist, and its listening
+history feeds every selection. On a multi-user instance everyone shares
+that one account's mixes — per-user generation is not supported (see
+"Known limitations").
+
 This is a GPL-3.0-or-later derivative of
 [navibeat-mixes](https://github.com/nenadjokic/navibeat-mixes) by Nenad Jokic:
 the slot model, selection rules, and `nb1:` wire format are adapted from there,
@@ -319,6 +325,17 @@ with it). The rename is install-level, not data-level:
 
 ## Known limitations
 
+- **Single-user instances only.** Scheduled runs carry no user context,
+  so the plugin cannot generate per-user mixes on a multi-user instance:
+  every user would share the one configured account's playlists, built
+  from its listening history. Aurral's accepted plugin-access design ties
+  per-user identity to user-initiated calls (upstream #2920 —
+  per-invocation user-scoped token; #2446 — playlists created for the
+  user who clicked an action), and admin-scoped history/ownership
+  overrides were declined upstream on 2026-12-16 (lklynet/aurral#2949).
+  History-driven personal playlists on a schedule therefore have no
+  supported multi-user path — run this on a single-user instance, or
+  expect one account's mixes for everyone.
 - Tracks without a recording MBID are skipped and counted.
 - The similarity index only exists after a completed AudioMuse analysis run;
   until then mixes fill from history (fallback mode) — expected, not a bug.
